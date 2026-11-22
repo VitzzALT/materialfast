@@ -1,4 +1,4 @@
-# Contributing to Tubefast
+# Contributing to Materialfast
 
 Thanks for wanting to help. Bug reports, fixes and features are all welcome.
 

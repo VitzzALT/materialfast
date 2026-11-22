@@ -7,6 +7,7 @@ mod discord;
 mod expressive;
 mod hotkeys;
 mod media;
+mod motion;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;
@@ -27,7 +28,7 @@ use std::io::Write;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const APP_NAME: &str = "Tubefast";
+pub const APP_NAME: &str = "Materialfast";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_ID: &str = "tubefast";
 const CRASH_LOG: &str = "crash.log";
@@ -90,7 +91,7 @@ fn log_crashes() {
 }
 
 fn main() -> eframe::Result {
-    theme::load();
+    theme::init();
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     take_profile(&mut arguments);
     log_crashes();
@@ -129,6 +130,7 @@ fn native_options() -> eframe::NativeOptions {
         .with_icon(ui::app_icon());
     eframe::NativeOptions {
         viewport,
+        vsync: false,
         ..Default::default()
     }
 }

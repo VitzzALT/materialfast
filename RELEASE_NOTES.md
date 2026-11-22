@@ -1,3 +1,17 @@
+- The app is now called Materialfast everywhere its name appears.
+- A Stop button now clears the current song while keeping your queue ready to play again.
+- Play, Settings and sidebar controls follow the song's colors for as long as it is loaded, and return to your wallpaper colors only after Stop.
+- Queue and Lyrics indicators now match the view on screen, in full screen and in the side panel.
+- Switching between the player, the full screen player, the queue and the lyrics now ripples briefly with the song's colors
+- The ripple now flows gently while a song plays and settles smoothly when you pause it
+- Clicking Queue while lyrics are open now switches to the queue tab
+- Sidebar highlights are no longer stretched
+- On Linux, the window no longer keeps the CPU busy when it is covered by another window
+- On Linux Wayland, the window no longer stops responding when it loses focus or is covered by another window
+- The player, queue and lyrics now share the current song's colors and cover shape, with a filter for finding songs in the queue
+- Liked songs and recently played now have search, shuffle and sorting, with recent tracks grouped by day and time
+- The home background now drifts gently with soft animated shapes that respect your system's reduced motion setting
+- Show all now opens a full page with the complete list instead of expanding the home shelf
 - A more expressive Material You look with rounded, playful shapes, animated buttons and a cover shape you can change in Settings
 - Sign in with Brave Origin or Helium on Linux as well
 - The media overlay now also works on Linux Wayland desktops that support layer shell, such as KDE Plasma, Sway and Hyprland. It does not work on GNOME, and Settings says so

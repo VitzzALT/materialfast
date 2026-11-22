@@ -35,8 +35,10 @@ impl Media {
             let button = pressed.ok()?.Button()?;
             if button == Button::Play {
                 press(Action::Pause(false));
-            } else if button == Button::Pause || button == Button::Stop {
+            } else if button == Button::Pause {
                 press(Action::Pause(true));
+            } else if button == Button::Stop {
+                press(Action::Stop);
             } else if button == Button::Next {
                 press(Action::Next);
             } else if button == Button::Previous {
@@ -312,7 +314,7 @@ async fn serve(press: impl Fn(Action) + 'static, updates: async_channel::Receive
     };
     player.connect_play(on(|| Action::Pause(false)));
     player.connect_pause(on(|| Action::Pause(true)));
-    player.connect_stop(on(|| Action::Pause(true)));
+    player.connect_stop(on(|| Action::Stop));
     player.connect_play_pause(on(|| Action::Toggle));
     player.connect_next(on(|| Action::Next));
     player.connect_previous(on(|| Action::Previous));

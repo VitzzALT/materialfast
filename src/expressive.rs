@@ -485,6 +485,16 @@ pub const FAST_EFFECTS: Spring = Spring {
     damping: SPRING_FAST_EFFECTS_DAMPING,
 };
 
+pub const WAVE: Spring = Spring {
+    stiffness: 190.0,
+    damping: 0.56,
+};
+
+pub const WAVE_LEVEL: Spring = Spring {
+    stiffness: 70.0,
+    damping: 1.0,
+};
+
 #[derive(Clone, Copy)]
 struct State {
     value: f32,
@@ -520,6 +530,9 @@ pub fn spring_keyed(ctx: &egui::Context, id: Id, key: &str, target: f32, setting
 }
 
 pub fn spring(ctx: &egui::Context, id: Id, target: f32, settings: Spring) -> f32 {
+    if crate::motion::reduced() {
+        return target;
+    }
     let now = ctx.input(|input| input.time);
     let (state, moving) = ctx.data_mut(|data| {
         let entry = data.get_temp_mut_or_insert_with(id, || State {

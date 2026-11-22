@@ -36,7 +36,7 @@ const LYRICS_VERSION: &str = "7.21.50";
 const LYRICS_CLIENT_ID: &str = "21";
 const LYRICS_UA: &str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip";
 const LRCLIB_API: &str = "https://lrclib.net/api/get";
-const LRCLIB_UA: &str = concat!("Tubefast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
+const LRCLIB_UA: &str = concat!("Materialfast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
 const LRCLIB_WAIT: Duration = Duration::from_secs(6);
 const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const LYRICS_PAUSE: &str = "♪";
@@ -83,6 +83,10 @@ pub struct Item {
     pub is_artist: bool,
     #[serde(default)]
     pub artists: Vec<(String, String)>,
+    #[serde(default)]
+    pub liked_at: u64,
+    #[serde(default)]
+    pub played_at: u64,
 }
 
 impl Item {
@@ -112,7 +116,7 @@ pub enum Layout {
     Top,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub browse_id: String,
     pub params: String,

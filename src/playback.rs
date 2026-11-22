@@ -11,7 +11,6 @@ const RADIO_MARGIN: usize = 2;
 
 pub enum Signal {
     Changed,
-    Pressed(Box<Action>),
     Radio(String, Vec<Item>),
 }
 
@@ -81,7 +80,6 @@ pub fn run(playback: Playback, signals: Receiver<Signal>) -> Arc<Mutex<Playback>
             let mut playback = worker.lock().unwrap();
             match signal {
                 Signal::Changed => {}
-                Signal::Pressed(action) => playback.press(*action),
                 Signal::Radio(seed, items) => playback.add_radio(&seed, items),
             }
             playback.follow_player();
@@ -186,6 +184,7 @@ impl Playback {
     pub fn press(&mut self, action: Action) {
         match action {
             Action::Toggle => self.toggle(),
+            Action::Stop => self.stop(),
             Action::Pause(paused) => {
                 if paused == self.playing() {
                     self.toggle();
@@ -197,6 +196,15 @@ impl Playback {
             Action::Volume(volume) => self.player.set_volume(volume.clamp(0.0, 1.0)),
             _ => {}
         }
+    }
+
+    pub fn stop(&mut self) {
+        self.current = None;
+        self.resume_at = None;
+        self.radio_seed.clear();
+        self.problem.take();
+        self.player.stop();
+        self.changed();
     }
 
     pub fn play(&mut self, items: Vec<Item>, index: usize) -> Option<Replaced> {
@@ -310,6 +318,7 @@ impl Playback {
                 self.player.seek(position);
             }
             (Some(_), None) => self.player.set_paused(!self.player.paused()),
+            (None, _) if !self.queue.is_empty() => self.play_index(0),
             (None, _) => {}
         }
     }
@@ -458,7 +467,7 @@ fn reorder(queue: &mut Vec<Item>, upcoming: usize, from: usize, gap: usize) -> b
     true
 }
 
-fn shuffle(items: &mut [Item]) {
+pub(crate) fn shuffle(items: &mut [Item]) {
     let mut state = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |elapsed| elapsed.as_nanos() as u64)
@@ -696,5 +705,86 @@ mod tests {
         playback.remove(2);
         assert_eq!(order(playback.queue()), "acde");
         assert_eq!(playing(&playback), "d");
+    }
+
+    #[test]
+    fn stopping_clears_the_song_but_keeps_the_queue_and_user_data() {
+        let liked = vec![song("liked")];
+        let recent = vec![song("recent")];
+        let pinned = vec![song("pinned")];
+        let saved = Saved {
+            queue: songs("abc"),
+            unshuffled: songs("abc"),
+            current: Some(1),
+            shuffle: true,
+            repeat: Repeat::All,
+            liked: liked.clone(),
+            recent: recent.clone(),
+            pinned: pinned.clone(),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        assert_eq!(playback.current(), None);
+        assert_eq!(order(playback.queue()), "abc");
+        assert_eq!(order(playback.unshuffled()), "abc");
+        assert!(playback.shuffle());
+        assert!(playback.repeat() == Repeat::All);
+        assert_eq!(saved.liked, liked);
+        assert_eq!(saved.recent, recent);
+        assert_eq!(saved.pinned, pinned);
+        assert_eq!(playback.player.position_ms(), 0);
+        assert_eq!(playback.player.status().duration_ms(), 0);
+        assert!(playback.player.paused());
+        assert!(!playback.player.loading());
+        assert!(!playback.player.failed());
+        assert!(playback.player.take_error().is_none());
+    }
+
+    #[test]
+    fn play_starts_the_first_queued_song_after_a_stop() {
+        let saved = Saved {
+            queue: songs("abc"),
+            current: Some(2),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        assert_eq!(playback.current(), None);
+        playback.press(Action::Toggle);
+        assert_eq!(playback.current(), Some(0));
+        assert_eq!(playing(&playback), "a");
+        playback.press(Action::Pause(false));
+        assert_eq!(playback.current(), Some(0));
+    }
+
+    #[test]
+    fn stopping_twice_leaves_the_queue_ready_to_play() {
+        let saved = Saved {
+            queue: songs("abc"),
+            current: Some(1),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        let version = playback.version();
+        playback.stop();
+        assert!(playback.version() > version);
+        assert_eq!(playback.current(), None);
+        assert_eq!(order(playback.queue()), "abc");
+        assert_eq!(playback.player.position_ms(), 0);
+        assert!(playback.player.paused());
+        assert!(playback.player.take_error().is_none());
+    }
+
+    #[test]
+    fn stopping_without_a_song_is_safe() {
+        let (mut playback, _inbox) = silent_playback(&Saved::default());
+        playback.stop();
+        playback.stop();
+        playback.press(Action::Toggle);
+        assert_eq!(playback.current(), None);
+        assert!(playback.queue().is_empty());
+        assert!(playback.player.paused());
     }
 }

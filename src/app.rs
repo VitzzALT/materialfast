@@ -10,7 +10,7 @@ use crate::tray::{self, Closing, Tray};
 use crate::ui;
 use crate::update::{self, Plan};
 use crate::wake;
-use crate::ytm::{Account, Client, Item, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST};
+use crate::ytm::{Account, Client, Item, Layout, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST};
 use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RECENT_LIMIT: usize = 100;
 const CACHED_PAGES: usize = 24;
@@ -41,11 +41,80 @@ const WINDOW_KEY: &str = "window";
 pub const WINDOW_SIZE: [f32; 2] = [1360.0, 860.0];
 pub const WINDOW_MIN: [f32; 2] = [940.0, 600.0];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalSort {
+    Date,
+    Name,
+    Artist,
+}
+
+impl LocalSort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Date => "Date added",
+            Self::Name => "Name",
+            Self::Artist => "Artist",
+        }
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Date => Self::Name,
+            Self::Name => Self::Artist,
+            Self::Artist => Self::Date,
+        }
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+fn sorted_local(items: &[Item], filter: &str, sort: LocalSort, time: fn(&Item) -> u64) -> Vec<Item> {
+    let needle = filter.trim().to_ascii_lowercase();
+    let mut found: Vec<Item> = items
+        .iter()
+        .filter(|item| {
+            needle.is_empty()
+                || item.title.to_ascii_lowercase().contains(&needle)
+                || item.subtitle.to_ascii_lowercase().contains(&needle)
+                || item.extra.to_ascii_lowercase().contains(&needle)
+        })
+        .cloned()
+        .collect();
+    match sort {
+        LocalSort::Name => found.sort_by_key(|item| item.title.to_ascii_lowercase()),
+        LocalSort::Artist => found.sort_by_key(|item| item.credit().to_ascii_lowercase()),
+        LocalSort::Date => found.sort_by_key(|item| std::cmp::Reverse(time(item))),
+    }
+    found
+}
+
+pub fn liked_items(items: &[Item], filter: &str, sort: LocalSort) -> Vec<Item> {
+    sorted_local(items, filter, sort, |item| item.liked_at)
+}
+
+pub fn recent_items(items: &[Item], filter: &str) -> Vec<Item> {
+    sorted_local(items, filter, LocalSort::Date, |item| item.played_at)
+}
+
+fn queue_toggle(queue_open: bool, lyrics_open: bool) -> (bool, bool) {
+    let queue_open = !queue_open;
+    (queue_open, if queue_open { false } else { lyrics_open })
+}
+
+fn lyrics_selection(queue_open: bool, open: bool) -> (bool, bool) {
+    (if open { queue_open } else { true }, open)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
     Search(String),
     Browse(String),
+    Section(Target, String),
     Liked,
     Recent,
     Settings,
@@ -220,11 +289,13 @@ pub enum Action {
     Reload,
     ShowAll(usize),
     Play(Vec<Item>, usize),
+    ShufflePlay(Vec<Item>),
     Jump(usize),
     PlayNext(Item),
     Enqueue(Item),
     Remove(usize),
     Toggle,
+    Stop,
     Next,
     Previous,
     Seek(u64),
@@ -234,6 +305,7 @@ pub enum Action {
     Pin(Item),
     ToggleQueue,
     ToggleShuffle,
+    CycleLocalSort,
     CycleRepeat,
     OpenSignIn,
     CloseSignIn,
@@ -277,7 +349,6 @@ pub enum Action {
 enum Event {
     Page(Route, Result<Box<Page>, String>),
     Part(u64, usize, Vec<Section>),
-    FullSection(Route, usize, Target, Vec<Item>),
     SignedIn(Result<(Account, String), String>),
     AccountRestored(String, Result<Account, String>),
     Library(Vec<Item>),
@@ -313,6 +384,7 @@ pub struct App {
     tray: Option<Tray>,
     window: isize,
     fitted: Option<egui::Vec2>,
+    requested_inner: Option<egui::Vec2>,
     replaced: Option<Replaced>,
     growing: Option<(Route, usize, usize)>,
     playback: Arc<Mutex<Playback>>,
@@ -327,6 +399,8 @@ pub struct App {
     pub at: usize,
     pub pages: HashMap<Route, Load>,
     pub query: String,
+    pub local_filter: String,
+    pub local_sort: LocalSort,
     pub typed: Option<Instant>,
     pub focus_search: bool,
     pub expanded: bool,
@@ -385,8 +459,11 @@ impl App {
             move || crate::parked::write_playback_of(&playback)
         });
         let (sender, events) = mpsc::channel();
-        let media = Media::new(cc, move |action| {
-            let _ = signals.send(Signal::Pressed(Box::new(action)));
+        let media = Media::new(cc, {
+            let sender = sender.clone();
+            move |action| {
+                let _ = sender.send(Event::Pressed(action));
+            }
         });
         let discord = saved.discord.then(|| link_discord(&sender));
         let mut app = Self {
@@ -411,6 +488,7 @@ impl App {
             tray: None,
             window: tray::window_of(cc),
             fitted: None,
+            requested_inner: None,
             replaced: None,
             growing: None,
             playback,
@@ -424,6 +502,8 @@ impl App {
             at: 0,
             pages: HashMap::new(),
             query: String::new(),
+            local_filter: String::new(),
+            local_sort: LocalSort::Date,
             typed: None,
             focus_search: false,
             expanded: false,
@@ -660,6 +740,9 @@ impl App {
             let kept = &self.history[self.history.len().saturating_sub(PAGES_KEPT_ON_TRIM)..];
             self.pages.retain(|cached, _| kept.contains(cached));
         }
+        if !self.fetching_all.insert((route.clone(), 0)) {
+            return;
+        }
         self.pages.insert(route.clone(), Load::Loading);
         let mut seeds: Vec<Item> = Vec::new();
         let wanted = if self.yt.signed_in() { 0 } else { HOME_SEEDS };
@@ -686,6 +769,16 @@ impl App {
                     let _ = sender.send(Event::Page(route.clone(), Ok(Box::new(page.clone()))));
                     wake::wake();
                 }),
+                Route::Section(target, title) => yt.full_section(target).map(|items| Page {
+                    sections: vec![Section {
+                        title: title.clone(),
+                        layout: Layout::Tracks,
+                        items,
+                        all: None,
+                        brief: None,
+                    }],
+                    ..Page::default()
+                }),
                 Route::Liked | Route::Recent | Route::Settings => return,
             };
             let _ = sender.send(Event::Page(route, result.map(Box::new)));
@@ -697,6 +790,7 @@ impl App {
         if *self.route() == route {
             return;
         }
+        self.local_filter.clear();
         if matches!((self.route(), &route), (Route::Search(_), Route::Search(_))) {
             self.history[self.at] = route;
         } else {
@@ -752,7 +846,8 @@ impl App {
 
     fn sync(&mut self, playback: &mut Playback) {
         self.saved.volume = playback.player.volume();
-        for item in playback.take_started() {
+        for mut item in playback.take_started() {
+            item.played_at = now_millis();
             self.saved.recent.retain(|recent| recent.video_id != item.video_id);
             self.saved.recent.insert(0, item);
         }
@@ -779,13 +874,8 @@ impl App {
                     self.pages.insert(Route::Home, Load::Ready(Box::new(self.home_page(true))));
                 }
                 Event::Part(..) => {}
-                Event::FullSection(route, at, target, items) => {
-                    if let Some(Load::Ready(page)) = self.pages.get_mut(&route) {
-                        settle_section(page, at, &target, items);
-                    }
-                    self.fetching_all.remove(&(route, at));
-                }
                 Event::Page(Route::Home, result) => {
+                    self.fetching_all.remove(&(Route::Home, 0));
                     let page = self.home_page(false);
                     let load = match result {
                         Err(message) if page.sections.is_empty() => Load::Failed(message),
@@ -794,6 +884,7 @@ impl App {
                     self.pages.insert(Route::Home, load);
                 }
                 Event::Page(route, Ok(page)) => {
+                    self.fetching_all.remove(&(route.clone(), 0));
                     let wanted = matches!(&route, Route::Search(query) if self.autoplay.as_ref() == Some(query));
                     let first = page.songs().into_iter().next().filter(|_| wanted);
                     self.grow_queue(&route, &page, playback);
@@ -803,7 +894,10 @@ impl App {
                         self.play(playback, vec![song], 0);
                     }
                 }
-                Event::Page(route, Err(message)) => drop(self.pages.insert(route, Load::Failed(message))),
+                Event::Page(route, Err(message)) => {
+                    self.fetching_all.remove(&(route.clone(), 0));
+                    self.pages.insert(route, Load::Failed(message));
+                }
                 Event::Library(items) => self.library = items,
                 Event::Accounts(accounts) if self.yt.signed_in() => self.accounts = accounts,
                 Event::Accounts(_) => {}
@@ -1043,17 +1137,15 @@ impl App {
             Action::Back | Action::Forward => {}
             Action::ShowAll(at) => {
                 let route = self.route().clone();
-                let target = match self.pages.get(&route) {
-                    Some(Load::Ready(page)) => page.sections.get(at).and_then(|section| section.all.clone()),
+                let found = match self.pages.get(&route) {
+                    Some(Load::Ready(page)) => page
+                        .sections
+                        .get(at)
+                        .and_then(|section| section.all.clone().map(|target| (target, section.title.clone()))),
                     _ => None,
                 };
-                if let Some(target) = target
-                    && self.fetching_all.insert((route.clone(), at))
-                {
-                    self.background(move |yt| {
-                        let items = yt.full_section(&target).unwrap_or_default();
-                        Some(Event::FullSection(route, at, target, items))
-                    });
+                if let Some((target, title)) = found {
+                    self.go(Route::Section(target, title));
                 }
             }
             Action::Reload => {
@@ -1071,6 +1163,10 @@ impl App {
             Action::Enqueue(item) => playback.enqueue(item),
             Action::Remove(index) => playback.remove(index),
             Action::Toggle | Action::Next | Action::Previous | Action::Seek(_) | Action::Pause(_) => playback.press(action),
+            Action::Stop => {
+                self.expanded = false;
+                playback.press(action);
+            }
             Action::Volume(volume) => {
                 self.saved.volume = volume.clamp(0.0, 1.0);
                 playback.player.set_volume(self.saved.volume);
@@ -1112,6 +1208,10 @@ impl App {
             Action::CycleCoverShape => self.saved.cover_shape = (self.saved.cover_shape + 1) % expressive::COVER_SHAPES.len(),
             Action::Like(item) => {
                 let liked = !self.saved.liked.iter().any(|known| known.key() == item.key());
+                let mut item = item;
+                if liked {
+                    item.liked_at = now_millis();
+                }
                 toggle(&mut self.saved.liked, item.clone());
                 if self.yt.signed_in() && item.is_song() {
                     self.background(move |yt| {
@@ -1129,8 +1229,17 @@ impl App {
                 self.notify("Copied share link");
             }
             Action::Pin(item) => toggle(&mut self.saved.pinned, item),
-            Action::ToggleQueue => self.saved.queue_open ^= true,
+            Action::ToggleQueue => {
+                let (queue_open, lyrics_open) = queue_toggle(self.saved.queue_open, self.saved.lyrics_open);
+                self.saved.queue_open = queue_open;
+                self.saved.lyrics_open = lyrics_open;
+            }
+            Action::ShufflePlay(mut items) => {
+                playback::shuffle(&mut items);
+                self.play(playback, items, 0);
+            }
             Action::ToggleShuffle => playback.toggle_shuffle(),
+            Action::CycleLocalSort => self.local_sort = self.local_sort.next(),
             Action::CycleRepeat => playback.cycle_repeat(),
             Action::OpenSignIn => {
                 let browsers = auth::installed_browsers();
@@ -1213,7 +1322,9 @@ impl App {
             Action::Expand(open) => self.expanded = open && self.saved.current.is_some(),
             Action::RomanizeLyrics(romanized) => self.saved.lyrics_romanized = romanized,
             Action::ShowLyrics(open) => {
-                self.saved.lyrics_open = open;
+                let (queue_open, lyrics_open) = lyrics_selection(self.saved.queue_open, open);
+                self.saved.queue_open = queue_open;
+                self.saved.lyrics_open = lyrics_open;
                 if matches!(self.lyrics, Some((_, Words::Failed))) {
                     self.lyrics = None;
                 }
@@ -1257,6 +1368,7 @@ impl App {
         self.set_recording(None);
         self.overlay_open &= hotkeys::layer_overlay();
         self.fitted = None;
+        self.requested_inner = None;
     }
 
     pub fn attach(&mut self, cc: &eframe::CreationContext<'_>) {
@@ -1361,8 +1473,9 @@ impl eframe::App for App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(floor));
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
             }
-        } else if !minimized && (size.x < floor.x - 1.0 || size.y < floor.y - 1.0) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(wanted));
+        } else if let Some(ask) = inner_size_to_request(size, floor, wanted, minimized, self.requested_inner) {
+            self.requested_inner = Some(ask);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(ask));
         }
         self.art.begin_frame(ctx);
         let playback = self.playback.clone();
@@ -1443,6 +1556,20 @@ fn overlay_after_toggle(enabled: bool, open: bool) -> bool {
     enabled && !open
 }
 
+fn inner_size_to_request(
+    size: egui::Vec2,
+    floor: egui::Vec2,
+    wanted: egui::Vec2,
+    minimized: bool,
+    asked: Option<egui::Vec2>,
+) -> Option<egui::Vec2> {
+    if minimized || asked == Some(wanted) || (size.x >= floor.x - 1.0 && size.y >= floor.y - 1.0) {
+        None
+    } else {
+        Some(wanted)
+    }
+}
+
 pub fn usable_opacity(opacity: f32) -> f32 {
     if opacity.is_nan() {
         OVERLAY_OPACITY_DEFAULT
@@ -1472,59 +1599,81 @@ fn release_notes(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn settle_section(page: &mut Page, at: usize, target: &Target, items: Vec<Item>) {
-    if let Some(section) = page.sections.get_mut(at).filter(|section| section.all.as_ref() == Some(target)) {
-        section.all = None;
-        if !items.is_empty() {
-            section.brief = Some(section.items.len());
-            section.items = items;
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ytm::Layout;
 
     #[test]
-    fn full_list_replaces_only_its_own_section_and_failure_keeps_items() {
-        let song = |title: &str| Item {
-            title: title.into(),
-            ..Item::default()
-        };
+    fn a_too_small_window_only_asks_for_its_size_once() {
+        let size = egui::vec2(623.0, 960.0);
+        let floor = egui::vec2(940.0, 600.0);
+        let wanted = egui::vec2(1216.0, 860.0);
+        assert_eq!(inner_size_to_request(size, floor, wanted, false, None), Some(wanted));
+        assert_eq!(inner_size_to_request(size, floor, wanted, false, Some(wanted)), None);
+        assert_eq!(inner_size_to_request(floor, floor, wanted, false, None), None);
+        assert_eq!(inner_size_to_request(size, floor, wanted, true, None), None);
+    }
+
+    #[test]
+    fn choosing_queue_restores_its_panel_after_full_screen() {
+        assert_eq!(lyrics_selection(true, true), (true, true));
+        assert_eq!(lyrics_selection(false, true), (false, true));
+        assert_eq!(lyrics_selection(false, false), (true, false));
+        assert_eq!(lyrics_selection(true, false), (true, false));
+    }
+
+    #[test]
+    fn opening_the_queue_selects_it_for_the_next_full_screen() {
+        assert_eq!(queue_toggle(false, true), (true, false));
+        assert_eq!(queue_toggle(false, false), (true, false));
+        assert_eq!(queue_toggle(true, true), (false, true));
+    }
+
+    #[test]
+    fn section_routes_are_keyed_by_target_and_title() {
         let target = Target {
             browse_id: "VLOLAK".into(),
             params: String::new(),
         };
-        let section = |title: &str| Section {
+        let route = Route::Section(target.clone(), "Songs".into());
+        let same = Route::Section(target.clone(), "Songs".into());
+        let retitled = Route::Section(target, "Albums".into());
+        assert_eq!(route, same);
+        assert_ne!(route, retitled);
+        let mut pages = std::collections::HashMap::new();
+        pages.insert(route, Load::Loading);
+        assert!(pages.contains_key(&same));
+        assert!(!pages.contains_key(&retitled));
+    }
+
+    #[test]
+    fn local_lists_filter_and_sort_without_losing_tracks() {
+        let song = |title: &str, artist: &str, liked: u64, played: u64| Item {
             title: title.into(),
-            layout: Layout::Tracks,
-            items: vec![song("shown")],
-            all: Some(target.clone()),
-            brief: None,
+            subtitle: artist.into(),
+            liked_at: liked,
+            played_at: played,
+            ..Item::default()
         };
-        let mut page = Page {
-            sections: vec![section("Songs"), section("Albums")],
-            ..Page::default()
-        };
-        let moved = Target {
-            browse_id: "MPAD".into(),
-            params: "x".into(),
-        };
-        settle_section(&mut page, 1, &moved, vec![song("a")]);
-        assert_eq!(page.sections[1].items.len(), 1);
-        assert!(page.sections[1].all.is_some());
-        settle_section(&mut page, 1, &target, vec![song("a"), song("b")]);
-        assert_eq!(page.sections[1].items.len(), 2);
-        assert_eq!(page.sections[1].brief, Some(1));
-        assert!(page.sections[1].all.is_none());
-        assert_eq!(page.sections[0].items.len(), 1);
-        assert!(page.sections[0].all.is_some());
-        settle_section(&mut page, 0, &target, Vec::new());
-        assert_eq!(page.sections[0].items.len(), 1);
-        assert_eq!(page.sections[0].brief, None);
-        assert!(page.sections[0].all.is_none());
+        let items = vec![
+            song("Zebra", "Ana", 1, 3),
+            song("Amber", "Bia", 3, 1),
+            song("Midnight", "Ana", 2, 2),
+        ];
+        let names = liked_items(&items, "", LocalSort::Name);
+        assert_eq!(names[0].title, "Amber");
+        assert_eq!(names[2].title, "Zebra");
+        let artists = liked_items(&items, "", LocalSort::Artist);
+        assert_eq!(artists[0].title, "Zebra");
+        let dates = liked_items(&items, "", LocalSort::Date);
+        assert_eq!(dates[0].title, "Amber");
+        assert_eq!(dates[2].title, "Zebra");
+        let played = recent_items(&items, "");
+        assert_eq!(played[0].title, "Zebra");
+        let found = liked_items(&items, "ana", LocalSort::Date);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].title, "Midnight");
+        assert!(liked_items(&items, "nothing", LocalSort::Date).is_empty());
     }
 
     #[test]
@@ -1567,5 +1716,32 @@ mod tests {
         assert_eq!(newer_version(&release("v0.1.0"), "0.2.0"), None);
         assert_eq!(newer_version(&release("nightly"), "0.1.0"), None);
         assert_eq!(newer_version("https://github.com/yigitbozyaka/tubefast/releases", "0.1.0"), None);
+    }
+
+    #[test]
+    fn a_stopped_state_still_round_trips_with_user_data() {
+        let song = |id: &str| Item {
+            video_id: id.into(),
+            ..Item::default()
+        };
+        let saved = Saved {
+            queue: vec![song("a"), song("b")],
+            unshuffled: vec![song("a"), song("b")],
+            current: None,
+            position_ms: 0,
+            liked: vec![song("liked")],
+            recent: vec![song("recent")],
+            pinned: vec![song("pinned")],
+            ..Saved::default()
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let restored: Saved = serde_json::from_str(&text).unwrap();
+        assert_eq!(restored.current, None);
+        assert_eq!(restored.position_ms, 0);
+        assert_eq!(restored.queue, saved.queue);
+        assert_eq!(restored.unshuffled, saved.unshuffled);
+        assert_eq!(restored.liked, saved.liked);
+        assert_eq!(restored.recent, saved.recent);
+        assert_eq!(restored.pinned, saved.pinned);
     }
 }

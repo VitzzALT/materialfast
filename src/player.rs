@@ -84,6 +84,10 @@ enum Cmd {
         ms: u64,
         epoch: u64,
     },
+    Stop {
+        generation: u64,
+        epoch: u64,
+    },
 }
 
 #[derive(Default)]
@@ -182,7 +186,9 @@ impl Fetch {
                     self.window.lock().unwrap().bytes.extend(&block[..read]);
                     at += read as u64;
                     self.changed.notify_all();
-                    self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                    if self.current() {
+                        self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                    }
                 }
             }
             if at > from {
@@ -511,6 +517,10 @@ impl rodio::Source for PcmSource {
     }
 }
 
+fn is_current(shared: &Shared, generation: u64) -> bool {
+    shared.generation.load(Relaxed) == generation
+}
+
 fn decode_loop(
     commands: Receiver<Cmd>,
     replies: Sender<Cmd>,
@@ -554,7 +564,6 @@ fn decode_loop(
                 Err(_) => return,
             }
         };
-        let current = |generation: u64| shared.generation.load(Relaxed) == generation;
         match command {
             Some(Cmd::Load {
                 video_id,
@@ -562,7 +571,7 @@ fn decode_loop(
                 epoch: started,
                 resume_ms,
                 retry,
-            }) if current(generation) => {
+            }) if is_current(&shared, generation) => {
                 if resume_ms.is_none() {
                     (recoveries, recovered_from) = (0, None);
                 }
@@ -606,7 +615,7 @@ fn decode_loop(
                     let _ = replies.send(reply);
                 });
             }
-            Some(Cmd::Opened(mut opened)) if current(opened.generation) => {
+            Some(Cmd::Opened(mut opened)) if is_current(&shared, opened.generation) => {
                 if let Some(ms) = resume.take() {
                     opened.seek(ms);
                 }
@@ -614,7 +623,7 @@ fn decode_loop(
                 shared.loading.store(false, Relaxed);
                 wake();
             }
-            Some(Cmd::Failed { generation, message }) if current(generation) => {
+            Some(Cmd::Failed { generation, message }) if is_current(&shared, generation) => {
                 shared.failed.store(true, Relaxed);
                 *shared.error.lock().unwrap() = Some(message);
                 shared.loading.store(false, Relaxed);
@@ -626,6 +635,13 @@ fn decode_loop(
                     Some(track) => track.seek(ms),
                     None => resume = Some(ms),
                 }
+            }
+            Some(Cmd::Stop {
+                generation,
+                epoch: stopped,
+            }) if is_current(&shared, generation) => {
+                (track, pending, resume, epoch) = (None, None, None, stopped);
+                (recoveries, recovered_from) = (0, None);
             }
             _ => {}
         }
@@ -654,7 +670,7 @@ fn decode_loop(
                 });
             }
             Err(message) => {
-                if current(playing.generation) {
+                if is_current(&shared, playing.generation) {
                     urls.lock().unwrap().remove(&playing.video_id);
                     if recoveries < LOAD_RETRIES {
                         recoveries += 1;
@@ -849,6 +865,26 @@ impl Player {
         self.set_paused(false);
     }
 
+    pub fn stop(&mut self) {
+        let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
+        let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.shared.position_ms.store(0, Relaxed);
+        self.shared.duration_ms.store(0, Relaxed);
+        self.shared.buffered.store(0, Relaxed);
+        self.shared.loading.store(false, Relaxed);
+        self.shared.buffering.store(false, Relaxed);
+        self.shared.ended.store(false, Relaxed);
+        self.shared.failed.store(false, Relaxed);
+        self.shared.error.lock().unwrap().take();
+        let _ = self.commands.send(Cmd::Stop { generation, epoch });
+        if let Some(sink) = &self.sink {
+            sink.clear();
+            sink.append(PcmSource::new(self.chunks.clone(), self.shared.clone(), self.wake.clone()));
+        }
+        self.set_paused(true);
+        (self.wake)();
+    }
+
     pub fn preload(&self, video_id: &str) {
         let (yt, urls, video_id) = (self.yt.clone(), self.urls.clone(), video_id.to_owned());
         std::thread::spawn(move || resolve(&yt, &urls, &video_id));
@@ -967,6 +1003,52 @@ mod tests {
         assert_eq!(retry_delay(1), Some(Duration::from_secs(1)));
         assert_eq!(retry_delay(LOAD_RETRIES), Some(Duration::from_secs(4)));
         assert_eq!(retry_delay(LOAD_RETRIES + 1), None);
+    }
+
+    #[test]
+    fn stopping_invalidates_the_old_playback_and_clears_its_status() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        player.load("old");
+        let stale = player.shared.generation.load(Relaxed);
+        let epoch = player.shared.epoch.load(Relaxed);
+        *player.shared.error.lock().unwrap() = Some("late failure".into());
+        player.shared.ended.store(true, Relaxed);
+        player.stop();
+        assert!(!is_current(&player.shared, stale));
+        assert_eq!(player.shared.generation.load(Relaxed), stale + 1);
+        assert_eq!(player.shared.epoch.load(Relaxed), epoch + 1);
+        assert_eq!(player.position_ms(), 0);
+        assert_eq!(player.status().duration_ms(), 0);
+        assert_eq!(player.shared.buffered.load(Relaxed), 0);
+        assert!(player.paused());
+        assert!(!player.loading());
+        assert!(!player.failed());
+        assert!(!player.shared.ended.load(Relaxed));
+        assert!(!player.shared.buffering.load(Relaxed));
+        assert!(player.take_error().is_none());
+    }
+
+    #[test]
+    fn stopping_again_keeps_the_player_stopped() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        player.stop();
+        let generation = player.shared.generation.load(Relaxed);
+        player.stop();
+        assert_eq!(player.shared.generation.load(Relaxed), generation + 1);
+        assert_eq!(player.position_ms(), 0);
+        assert!(player.paused());
+        assert!(!player.failed());
+    }
+
+    #[test]
+    fn a_stale_generation_is_never_current_again() {
+        let shared = Shared::default();
+        shared.generation.store(7, Relaxed);
+        assert!(is_current(&shared, 7));
+        shared.generation.fetch_add(1, Relaxed);
+        assert!(!is_current(&shared, 7));
     }
 
     #[test]
