@@ -1,4 +1,18 @@
+- The home screen now leads with the song you are playing, followed by recently played songs, a downloads space, favourite songs and your pinned playlists.
+- The sidebar now separates pinned playlists from the rest of your library, and playlists show their artwork as they move into place.
+- Lyrics can now stay open in a side panel while you browse the rest of the app on a wide window.
+- The home highlight keeps its title, artist and controls clear of the cover, and lyrics are easier to read with a clearly marked current line.
+- The full screen player now gives the cover more room, glows softly with the colours of the song, and shows the current lyric line beside it.
+- Buttons, tabs and sidebar items now spring into place with softer, more consistent hover and press feedback that follows your system's reduced motion setting.
+- The full screen player now settles more smoothly when opening or changing songs, and uses less motion when reduced motion is on.
 - The app is now called Materialfast everywhere its name appears.
+- The full screen player now shows a spectrum that reacts to the music, fades in and out, can sit above or below the queue, and calms down with reduced motion.
+- The full screen player now shows a vinyl record that spins with the song, slows down when you pause, returns upright when rotation is off, and stays still with reduced motion.
+- Dynamic colors, the spectrum, the vinyl record, its rotation, album artwork and the floating player cover can each be turned on or off in Settings.
+- The floating player cover setting now explains that it controls the cover thumbnail in the floating player.
+- On Windows, the app now follows the Windows accent color with a dark Material You palette, including colors chosen automatically from your wallpaper.
+- The Visualizer position setting is now fully visible in Settings.
+- On Linux, global shortcuts and the overlay follow the window system actually in use, audio recovers more gently after device changes, and the visualizer stops refreshing while the window is minimized.
 - A Stop button now clears the current song while keeping your queue ready to play again.
 - Play, Settings and sidebar controls follow the song's colors for as long as it is loaded, and return to your wallpaper colors only after Stop.
 - Queue and Lyrics indicators now match the view on screen, in full screen and in the side panel.

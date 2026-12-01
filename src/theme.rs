@@ -87,6 +87,142 @@ fn readable(paint: Color32, light: Color32, dark: Color32) -> Color32 {
     }
 }
 
+const FALLBACK_ACCENT: (u8, u8, u8) = (0x67, 0x50, 0xA4);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AccentOrder {
+    Abgr,
+    Argb,
+}
+
+fn accent_from_dword(value: u32, order: AccentOrder) -> (u8, u8, u8) {
+    let bytes = value.to_le_bytes();
+    match order {
+        AccentOrder::Abgr => (bytes[0], bytes[1], bytes[2]),
+        AccentOrder::Argb => (bytes[2], bytes[1], bytes[0]),
+    }
+}
+
+fn srgb_to_linear(channel: u8) -> f64 {
+    let value = channel as f64 / 255.0;
+    if value <= 0.04045 {
+        value / 12.92
+    } else {
+        ((value + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn encode_channel(value: f64) -> u8 {
+    let value = value.clamp(0.0, 1.0);
+    let encoded = if value <= 0.0031308 {
+        value * 12.92
+    } else {
+        1.055 * value.powf(1.0 / 2.4) - 0.055
+    };
+    (encoded * 255.0).round() as u8
+}
+
+fn rgb_to_oklch(color: (u8, u8, u8)) -> (f64, f64, f64) {
+    let lr = srgb_to_linear(color.0);
+    let lg = srgb_to_linear(color.1);
+    let lb = srgb_to_linear(color.2);
+    let cl = (0.4122214708 * lr + 0.5363325363 * lg + 0.0514459929 * lb).cbrt();
+    let cm = (0.2119034982 * lr + 0.6806995451 * lg + 0.1073969566 * lb).cbrt();
+    let cs = (0.0883024619 * lr + 0.2817188376 * lg + 0.6299787005 * lb).cbrt();
+    let lum = 0.2104542553 * cl + 0.7936177850 * cm - 0.0040720468 * cs;
+    let lab_a = 1.9779984951 * cl - 2.4285922050 * cm + 0.4505937099 * cs;
+    let lab_b = 0.0259040371 * cl + 0.7827717662 * cm - 0.8086757660 * cs;
+    let hue = lab_b.atan2(lab_a).to_degrees();
+    let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+    (lum, (lab_a * lab_a + lab_b * lab_b).sqrt(), hue)
+}
+
+fn oklch_to_rgb(lum: f64, chroma: f64, hue: f64) -> (u8, u8, u8) {
+    let radians = hue.to_radians();
+    let mut chroma = chroma;
+    let mut channels = (0, 0, 0);
+    for _ in 0..24 {
+        let a = chroma * radians.cos();
+        let b = chroma * radians.sin();
+        let q1 = lum + 0.3963377774 * a + 0.2158037573 * b;
+        let q2 = lum - 0.1055613458 * a - 0.0638541728 * b;
+        let q3 = lum - 0.0894841775 * a - 1.2914855480 * b;
+        let c1 = q1 * q1 * q1;
+        let c2 = q2 * q2 * q2;
+        let c3 = q3 * q3 * q3;
+        let red = 4.0767416621 * c1 - 3.3077115913 * c2 + 0.2309699292 * c3;
+        let green = -1.2684380046 * c1 + 2.6097574011 * c2 - 0.3413193965 * c3;
+        let blue = -0.0041960863 * c1 - 0.7034186147 * c2 + 1.7076147010 * c3;
+        channels = (encode_channel(red), encode_channel(green), encode_channel(blue));
+        if (-0.001..=1.001).contains(&red) && (-0.001..=1.001).contains(&green) && (-0.001..=1.001).contains(&blue) {
+            break;
+        }
+        chroma *= 0.92;
+    }
+    channels
+}
+
+fn oklch_color(lum: f64, chroma: f64, hue: f64) -> Color32 {
+    let (red, green, blue) = oklch_to_rgb(lum, chroma, hue);
+    rgb((red as u32) << 16 | (green as u32) << 8 | blue as u32)
+}
+
+fn with_alpha(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+fn windows_palette(accent: (u8, u8, u8)) -> Palette {
+    let (_, chroma, hue) = rgb_to_oklch(accent);
+    let strength = if chroma < 0.025 { 0.25 } else { 1.0 };
+    let tertiary_hue = (hue + 60.0) % 360.0;
+    let tone = |lum: f64, tint: f64, angle: f64| oklch_color(lum, tint * strength, angle);
+    let surface = tone(0.17, 0.012, hue);
+    let on_surface = tone(0.92, 0.010, hue);
+    let on_variant = tone(0.80, 0.020, hue);
+    let outline = tone(0.62, 0.020, hue);
+    let primary = tone(0.80, 0.120, hue);
+    let secondary = tone(0.80, 0.040, hue);
+    let tertiary = tone(0.80, 0.080, tertiary_hue);
+    let primary_container = tone(0.36, 0.100, hue);
+    let secondary_container = tone(0.38, 0.040, hue);
+    let tertiary_container = tone(0.38, 0.080, tertiary_hue);
+    let on_primary = tone(0.25, 0.090, hue);
+    let on_secondary = tone(0.25, 0.040, hue);
+    let on_tertiary = tone(0.25, 0.070, tertiary_hue);
+    let on_primary_container = tone(0.91, 0.050, hue);
+    let on_secondary_container = tone(0.91, 0.030, hue);
+    let on_tertiary_container = tone(0.91, 0.050, tertiary_hue);
+    Palette {
+        base: surface,
+        panel: tone(0.12, 0.010, hue),
+        raised: tone(0.24, 0.018, hue),
+        floating: tone(0.29, 0.020, hue),
+        text: on_surface,
+        muted: with_alpha(on_variant, 210),
+        faint: with_alpha(outline, 150),
+        accent: primary,
+        on_accent: on_primary,
+        primary_container,
+        on_primary_container,
+        secondary,
+        on_secondary,
+        secondary_container,
+        on_secondary_container,
+        tertiary,
+        on_tertiary,
+        tertiary_container,
+        on_tertiary_container,
+        outline,
+        outline_variant: blend(surface, outline, 0.4),
+        surface_variant: blend(surface, on_variant, 0.28),
+        inverse_surface: on_surface,
+        inverse_on_surface: surface,
+        scrim: Palette::ORIGINAL.scrim,
+        shadow: Palette::ORIGINAL.shadow,
+        dark: true,
+    }
+}
+
 fn cover_primary(tint: Color32, base: Palette) -> Color32 {
     let mut shifted = Hsva::from(tint);
     shifted.s = (shifted.s * 1.5).min(0.8);
@@ -369,7 +505,14 @@ pub fn load() {
 }
 
 pub fn init() {
-    load();
+    #[cfg(not(windows))]
+    {
+        load();
+    }
+    #[cfg(windows)]
+    {
+        refresh_windows(true);
+    }
     let palette = source();
     if let Ok(mut active) = ACTIVE.write() {
         *active = palette;
@@ -445,18 +588,157 @@ static POLL: LazyLock<Mutex<PollState>> = LazyLock::new(|| {
 });
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(windows)]
+struct WindowsState {
+    accent: Option<(u8, u8, u8)>,
+    palette: Palette,
+}
+
+#[cfg(windows)]
+static WINDOWS: LazyLock<Mutex<WindowsState>> = LazyLock::new(|| {
+    Mutex::new(WindowsState {
+        accent: None,
+        palette: windows_palette(FALLBACK_ACCENT),
+    })
+});
+
+#[cfg(windows)]
+const DWM_PATH: &str = r"Software\Microsoft\Windows\DWM";
+#[cfg(windows)]
+const ACCENT_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent";
+#[cfg(windows)]
+const HKEY_CURRENT_USER: isize = 0x80000001u32 as i32 as isize;
+#[cfg(windows)]
+const KEY_READ: u32 = 0x0002_0019;
+#[cfg(windows)]
+const REG_DWORD: u32 = 4;
+#[cfg(windows)]
+const ERROR_SUCCESS: i32 = 0;
+
+#[cfg(windows)]
+#[allow(non_snake_case)]
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    fn RegOpenKeyExW(h_key: isize, sub_key: *const u16, options: u32, sam_desired: u32, result: *mut isize) -> i32;
+    fn RegQueryValueExW(
+        key: isize,
+        value_name: *const u16,
+        reserved: *const u32,
+        value_type: *mut u32,
+        data: *mut u8,
+        data_size: *mut u32,
+    ) -> i32;
+    fn RegCloseKey(key: isize) -> i32;
+}
+
+#[cfg(windows)]
+fn wide(value: &str) -> Vec<u16> {
+    value.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(windows)]
+fn read_reg_dword(path: &str, name: &str) -> Option<u32> {
+    let path = wide(path);
+    let name = wide(name);
+    let mut key: isize = 0;
+    let opened = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, path.as_ptr(), 0, KEY_READ, &raw mut key) };
+    if opened != ERROR_SUCCESS {
+        return None;
+    }
+    let mut value_type = 0u32;
+    let mut size = 0u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null::<u32>(),
+            &raw mut value_type,
+            std::ptr::null_mut::<u8>(),
+            &raw mut size,
+        )
+    };
+    if queried != ERROR_SUCCESS || value_type != REG_DWORD || size != 4 {
+        unsafe { RegCloseKey(key) };
+        return None;
+    }
+    let mut bytes = [0u8; 4];
+    let mut size = 4u32;
+    let queried = unsafe {
+        RegQueryValueExW(
+            key,
+            name.as_ptr(),
+            std::ptr::null::<u32>(),
+            &raw mut value_type,
+            bytes.as_mut_ptr(),
+            &raw mut size,
+        )
+    };
+    unsafe { RegCloseKey(key) };
+    if queried != ERROR_SUCCESS || value_type != REG_DWORD || size != 4 {
+        return None;
+    }
+    Some(u32::from_le_bytes(bytes))
+}
+
+#[cfg(windows)]
+fn read_windows_accent() -> Option<(u8, u8, u8)> {
+    read_reg_dword(DWM_PATH, "AccentColor")
+        .map(|value| accent_from_dword(value, AccentOrder::Abgr))
+        .or_else(|| read_reg_dword(ACCENT_PATH, "AccentColorMenu").map(|value| accent_from_dword(value, AccentOrder::Abgr)))
+        .or_else(|| read_reg_dword(DWM_PATH, "ColorizationColor").map(|value| accent_from_dword(value, AccentOrder::Argb)))
+}
+
+#[cfg(windows)]
+fn apply_windows_accent(accent: (u8, u8, u8)) -> u64 {
+    let Ok(mut state) = WINDOWS.lock() else {
+        return 0;
+    };
+    if state.accent == Some(accent) {
+        return 0;
+    }
+    state.accent = Some(accent);
+    state.palette = windows_palette(accent);
+    let palette = state.palette;
+    drop(state);
+    if let Ok(mut current) = CURRENT.write() {
+        *current = palette;
+    }
+    GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+#[cfg(windows)]
+fn refresh_windows(initial: bool) -> u64 {
+    if let Some(accent) = read_windows_accent() {
+        return apply_windows_accent(accent);
+    }
+    if initial {
+        let unknown = WINDOWS.lock().is_ok_and(|state| state.accent.is_none());
+        if unknown {
+            return apply_windows_accent(FALLBACK_ACCENT);
+        }
+    }
+    0
+}
+
 pub fn poll() -> u64 {
     let now = Instant::now();
     if let Ok(mut state) = POLL.lock()
         && now >= state.next_check
     {
         state.next_check = now + Duration::from_secs(1);
-        if let Some(file) = path() {
-            let modified = std::fs::metadata(&file).ok().and_then(|meta| meta.modified().ok());
-            if modified != state.last_modified {
-                state.last_modified = modified;
-                load();
-                GENERATION.fetch_add(1, Ordering::Relaxed);
+        #[cfg(windows)]
+        {
+            refresh_windows(false);
+        }
+        #[cfg(not(windows))]
+        {
+            if let Some(file) = path() {
+                let modified = std::fs::metadata(&file).ok().and_then(|meta| meta.modified().ok());
+                if modified != state.last_modified {
+                    state.last_modified = modified;
+                    load();
+                    GENERATION.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -577,6 +859,43 @@ pub fn shadow() -> Color32 {
 
 pub fn dark() -> bool {
     get().dark
+}
+
+pub fn surface() -> Color32 {
+    get().base
+}
+
+pub fn surface_high() -> Color32 {
+    get().raised
+}
+
+pub fn glass() -> Color32 {
+    get().floating
+}
+
+pub fn glass_stroke() -> Color32 {
+    translucent(get().outline_variant, 0.32)
+}
+
+pub fn emphasis() -> Color32 {
+    get().accent
+}
+
+pub fn quiet() -> Color32 {
+    get().muted
+}
+
+pub fn danger() -> Color32 {
+    get().tertiary
+}
+
+pub fn success() -> Color32 {
+    get().tertiary
+}
+
+pub fn translucent(color: Color32, opacity: f32) -> Color32 {
+    let opacity = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), opacity)
 }
 
 #[cfg(test)]
@@ -710,5 +1029,94 @@ mod tests {
         let second = resolve(Request::Cover(rgb(0xFF00A0)), base, held);
         assert_ne!(second, held);
         assert_ne!(second, base);
+    }
+
+    #[test]
+    fn registry_dwords_use_the_powershell_byte_orders() {
+        assert_eq!(accent_from_dword(0xFFA45067, AccentOrder::Abgr), (0x67, 0x50, 0xA4));
+        assert_eq!(accent_from_dword(0xFF6750A4, AccentOrder::Argb), (0x67, 0x50, 0xA4));
+    }
+
+    #[test]
+    fn registry_dwords_ignore_their_alpha_byte() {
+        assert_eq!(accent_from_dword(0x00A45067, AccentOrder::Abgr), (0x67, 0x50, 0xA4));
+        assert_eq!(accent_from_dword(0x806750A4, AccentOrder::Argb), (0x67, 0x50, 0xA4));
+    }
+
+    #[test]
+    fn oklch_conversion_round_trips_representative_colors() {
+        let colors = [
+            (0x67u8, 0x50u8, 0xA4u8),
+            (255, 255, 255),
+            (18, 18, 18),
+            (0, 160, 255),
+            (240, 98, 63),
+        ];
+        for color in colors {
+            let (lum, chroma, hue) = rgb_to_oklch(color);
+            let back = oklch_to_rgb(lum, chroma, hue);
+            assert!(back.0.abs_diff(color.0) <= 2, "{color:?} -> {back:?}");
+            assert!(back.1.abs_diff(color.1) <= 2, "{color:?} -> {back:?}");
+            assert!(back.2.abs_diff(color.2) <= 2, "{color:?} -> {back:?}");
+        }
+    }
+
+    #[test]
+    fn windows_palette_uses_a_sixty_degree_tertiary_hue() {
+        let (_, _, hue) = rgb_to_oklch(FALLBACK_ACCENT);
+        let palette = windows_palette(FALLBACK_ACCENT);
+        assert_eq!(palette.tertiary, oklch_color(0.80, 0.080, (hue + 60.0) % 360.0));
+        assert_eq!(palette.tertiary_container, oklch_color(0.38, 0.080, (hue + 60.0) % 360.0));
+    }
+
+    #[test]
+    fn near_gray_accents_stay_neutral() {
+        let palette = windows_palette((128, 128, 128));
+        let spread = |color: Color32| {
+            let high = color.r().max(color.g()).max(color.b());
+            let low = color.r().min(color.g()).min(color.b());
+            high - low
+        };
+        let vivid_spread = spread(windows_palette((0, 160, 255)).accent);
+        assert!(spread(palette.accent) <= 32, "{:?}", palette.accent);
+        assert!(spread(palette.accent) < vivid_spread / 2, "{:?}", palette.accent);
+        assert!(spread(palette.secondary) <= 12, "{:?}", palette.secondary);
+    }
+
+    #[test]
+    fn windows_palette_has_every_role() {
+        let palette = windows_palette(FALLBACK_ACCENT);
+        assert!(palette.dark);
+        assert_ne!(palette.base, palette.panel);
+        assert_ne!(palette.panel, palette.raised);
+        assert_ne!(palette.raised, palette.floating);
+        assert_eq!(palette.muted.a(), 210);
+        assert_eq!(palette.faint.a(), 150);
+        assert_ne!(palette.accent, palette.secondary);
+        assert_ne!(palette.secondary, palette.tertiary);
+        assert_ne!(palette.on_accent, palette.on_secondary);
+        assert_ne!(palette.on_secondary, palette.on_tertiary);
+    }
+
+    #[test]
+    fn windows_palette_roles_are_readable() {
+        for accent in [FALLBACK_ACCENT, (128, 128, 128), (0, 160, 255), (240, 98, 63)] {
+            let palette = windows_palette(accent);
+            assert!(contrast(palette.accent, palette.on_accent) >= 4.5, "accent {accent:?}");
+            assert!(contrast(palette.secondary, palette.on_secondary) >= 4.5, "secondary {accent:?}");
+            assert!(contrast(palette.tertiary, palette.on_tertiary) >= 4.5, "tertiary {accent:?}");
+            assert!(
+                contrast(palette.primary_container, palette.on_primary_container) >= 4.5,
+                "primary container {accent:?}"
+            );
+            assert!(
+                contrast(palette.secondary_container, palette.on_secondary_container) >= 4.5,
+                "secondary container {accent:?}"
+            );
+            assert!(
+                contrast(palette.tertiary_container, palette.on_tertiary_container) >= 4.5,
+                "tertiary container {accent:?}"
+            );
+        }
     }
 }

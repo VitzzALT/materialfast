@@ -11,8 +11,46 @@ const IDLE_AFTER: Duration = Duration::from_secs(30);
 const ACTIVE_FRAME: Duration = Duration::from_millis(120);
 const MAX_STEP: Duration = Duration::from_millis(100);
 const WAVE_FRAME: Duration = Duration::from_millis(60);
+pub const FRAME: Duration = Duration::from_millis(16);
+pub const SPECTRUM_SAMPLE: Duration = Duration::from_millis(250);
 const WAVE_SPEED: f32 = 2.6;
 const WAVE_REST: f32 = 0.002;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cadence {
+    Still,
+    Wave,
+    Active,
+    Frame,
+    SpectrumSample,
+}
+
+impl Cadence {
+    pub fn interval(self) -> Option<Duration> {
+        match self {
+            Cadence::Still => None,
+            Cadence::Wave => Some(WAVE_FRAME),
+            Cadence::Active => Some(ACTIVE_FRAME),
+            Cadence::Frame => Some(FRAME),
+            Cadence::SpectrumSample => Some(SPECTRUM_SAMPLE),
+        }
+    }
+}
+
+fn schedule_interval(reduced_motion: bool, renderable: bool, cadence: Cadence) -> Option<Duration> {
+    if !renderable {
+        return None;
+    }
+    if reduced_motion && cadence != Cadence::SpectrumSample {
+        return None;
+    }
+    cadence.interval()
+}
+
+pub fn schedule(ctx: &Context, cadence: Cadence) {
+    if let Some(interval) = schedule_interval(reduced(), renderable(ctx), cadence) {
+        ctx.request_repaint_after(interval);
+    }
+}
 
 struct Clock {
     last: Instant,
@@ -118,23 +156,19 @@ pub fn reduced() -> bool {
     })
 }
 
-pub fn animating(ctx: &Context) -> bool {
-    if reduced() {
-        return false;
-    }
-    let visible = ctx.input(|input| {
+pub fn renderable(ctx: &Context) -> bool {
+    ctx.input(|input| {
         let viewport = input.viewport();
         viewport.minimized != Some(true) && viewport.focused != Some(false)
-    });
-    visible && last_activity().lock().unwrap().elapsed() < IDLE_AFTER
+    })
+}
+
+pub fn animating(ctx: &Context) -> bool {
+    !reduced() && renderable(ctx) && last_activity().lock().unwrap().elapsed() < IDLE_AFTER
 }
 
 fn wave_visible(ctx: &Context) -> bool {
-    !reduced()
-        && ctx.input(|input| {
-            let viewport = input.viewport();
-            viewport.minimized != Some(true) && viewport.focused != Some(false)
-        })
+    !reduced() && renderable(ctx)
 }
 
 pub fn clock(ctx: &Context) -> f32 {
@@ -153,9 +187,8 @@ pub fn clock(ctx: &Context) -> f32 {
 
 pub fn tick(ctx: &Context) {
     let _ = clock(ctx);
-    if animating(ctx) {
-        ctx.request_repaint_after(ACTIVE_FRAME);
-    }
+    let cadence = if animating(ctx) { Cadence::Active } else { Cadence::Still };
+    schedule(ctx, cadence);
 }
 
 fn wave_step(last: Option<Instant>, now: Instant) -> f32 {
@@ -187,7 +220,7 @@ fn wave_should_repaint(playing: bool, level: f32, visible: bool) -> bool {
 
 pub fn wave_tick(ctx: &Context, playing: bool, level: f32) {
     if wave_should_repaint(playing, level, wave_visible(ctx)) {
-        ctx.request_repaint_after(WAVE_FRAME);
+        schedule(ctx, Cadence::Wave);
     }
 }
 
@@ -234,6 +267,26 @@ mod tests {
         assert!(reduced_from(None, None, Some(dir.clone())));
         fs::write(dir.join("hypr/hyprland.conf"), "bind = no\nanimations {\n  enabled = yes\n}\n").unwrap();
         assert!(!reduced_from(None, None, Some(dir)));
+    }
+
+    #[test]
+    fn cadence_maps_to_repaint_intervals() {
+        assert_eq!(Cadence::Still.interval(), None);
+        assert_eq!(Cadence::Wave.interval(), Some(Duration::from_millis(60)));
+        assert_eq!(Cadence::Active.interval(), Some(Duration::from_millis(120)));
+        assert_eq!(Cadence::Frame.interval(), Some(FRAME));
+        assert_eq!(Cadence::SpectrumSample.interval(), Some(SPECTRUM_SAMPLE));
+    }
+
+    #[test]
+    fn schedule_respects_reduced_motion_and_renderability() {
+        assert_eq!(schedule_interval(false, true, Cadence::Wave), Some(Duration::from_millis(60)));
+        assert_eq!(schedule_interval(false, true, Cadence::Frame), Some(FRAME));
+        assert_eq!(schedule_interval(false, false, Cadence::Wave), None);
+        assert_eq!(schedule_interval(true, true, Cadence::Wave), None);
+        assert_eq!(schedule_interval(true, true, Cadence::Frame), None);
+        assert_eq!(schedule_interval(true, true, Cadence::SpectrumSample), Some(SPECTRUM_SAMPLE));
+        assert_eq!(schedule_interval(true, false, Cadence::SpectrumSample), None);
     }
 
     #[test]

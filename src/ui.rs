@@ -1,18 +1,23 @@
 use crate::app::{
-    Action, App, Covers, Load, LocalSort, OVERLAY_OPACITY_MIN, Repeat, Route, Words, liked_items, recent_items, usable_opacity,
+    Action, App, Covers, Load, LocalSort, MiniLyricsPosition, OVERLAY_OPACITY_MIN, Repeat, Route, SpectrumPosition, Words, liked_items,
+    recent_items, usable_opacity,
 };
 use crate::art::Art;
 use crate::discord::Headline;
 use crate::expressive::{self, Glyph};
 use crate::hotkeys::{self, Command};
-use crate::motion;
+#[cfg(test)]
+use crate::motion::FRAME;
+use crate::motion::{self, SPECTRUM_SAMPLE};
 #[cfg(all(unix, not(target_os = "macos")))]
 use crate::overlay_wayland;
+use crate::spectrum::{self, Snapshot};
 use crate::theme;
-use crate::ytm::{Item, Layout, Section};
+use crate::ytm::{Item, Layout, Lyrics, Section};
 use crate::{APP_NAME, VERSION};
 use chrono::{Local, TimeZone};
 use eframe::egui::ecolor::Hsva;
+use eframe::egui::epaint::CircleShape;
 use eframe::egui::epaint::{PathShape, PathStroke, RectShape, Shadow};
 use eframe::egui::style::ScrollStyle;
 use eframe::egui::text::{CCursor, LayoutJob, TextFormat, TextWrapping};
@@ -21,6 +26,7 @@ use eframe::egui::{
     RichText, Sense, Shape, Stroke, StrokeKind, TextStyle, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use egui_phosphor::regular as icon;
+use std::f32::consts::TAU;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -28,6 +34,8 @@ use std::time::{Duration, Instant};
 const SIDEBAR_WIDTH: f32 = 244.0;
 const QUEUE_WIDTH: f32 = 336.0;
 const QUEUE_MIN_WINDOW: f32 = 1140.0;
+const LYRICS_MIN_WINDOW: f32 = 1180.0;
+const LYRICS_WIDTH: f32 = 332.0;
 const BAR_HEIGHT: f32 = 84.0;
 const ACCOUNT_HEIGHT: f32 = 68.0;
 const UPDATE_HEIGHT: f32 = 50.0;
@@ -53,10 +61,34 @@ const STICKY_HEIGHT: f32 = 60.0;
 const STAGE_ART: f32 = 512.0;
 const STAGE_LUMINANCE: f32 = 0.14;
 const STAGE_BLUR: u8 = 84;
+const STAGE_HALO_X: f32 = 28.0;
+const STAGE_HALO_Y: f32 = 18.0;
+const STAGE_HALO_SPREAD: f32 = 16.0;
+const VINYL_RING_RATIO: f32 = 0.06;
+const VINYL_RING_MAX: f32 = 24.0;
+const VINYL_GROOVES: usize = 5;
+const VINYL_SPEED: f32 = TAU / 3.6;
+const VINYL_ACCEL: f32 = 0.35;
+const VINYL_DECEL: f32 = 0.55;
+const VINYL_STOPPED: f32 = 0.004;
+const VINYL_STEP: Duration = Duration::from_millis(100);
+const VINYL_RETURN: Duration = Duration::from_millis(420);
+
 const STAGE_MOOD: f32 = 0.46;
 const BAR_MOOD_MIX: f32 = 0.34;
 const QUEUE_MOOD_MIX: f32 = 0.62;
 const WAVE_HEIGHT: f32 = 9.0;
+const SPECTRUM_TOP: f32 = 16.0;
+const SPECTRUM_HEIGHT: f32 = 32.0;
+const SPECTRUM_LEFT_CLEARANCE: f32 = 132.0;
+const SPECTRUM_RIGHT_MARGIN: f32 = 12.0;
+const SPECTRUM_GAP: f32 = 2.0;
+
+const SPECTRUM_ENTER: Duration = Duration::from_millis(280);
+const SPECTRUM_EXIT: Duration = Duration::from_millis(300);
+const SPECTRUM_BOTTOM: f32 = 12.0;
+const SPECTRUM_CARD_GAP: f32 = 8.0;
+const SPECTRUM_CARD_INSET: f32 = 12.0;
 const WAVE_AMPLITUDE: f32 = 6.5;
 const WAVE_MIN: f32 = 0.25;
 const WAVE_BREATH_BASE: f32 = 1.7;
@@ -64,6 +96,7 @@ const WAVE_BREATH_RANGE: f32 = 0.5;
 const PAGE_FADE: f64 = 0.12;
 const SETTINGS_WIDTH: f32 = 640.0;
 const SETTING_ROW: f32 = 48.0;
+const APPEARANCE_ROWS: usize = 10;
 const HOTKEY_ROW: f32 = 56.0;
 const STATUS_ROW: f32 = 26.0;
 const SECTION_GAP: f32 = 32.0;
@@ -477,6 +510,315 @@ struct Waves {
     level: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpectrumPhase {
+    Hidden,
+    Entering(Instant),
+    Playing,
+    Pausing(Instant, [u8; spectrum::BANDS]),
+    Paused,
+}
+
+pub struct SpectrumView {
+    visible: bool,
+    reduced: bool,
+    reset: u64,
+    bands: [u8; spectrum::BANDS],
+    target: [u8; spectrum::BANDS],
+    sampled: Option<Instant>,
+    phase: SpectrumPhase,
+    opacity: f32,
+}
+
+impl SpectrumView {
+    pub fn new() -> Self {
+        Self {
+            visible: false,
+            reduced: false,
+            reset: 0,
+            bands: [0; spectrum::BANDS],
+            target: [0; spectrum::BANDS],
+            sampled: None,
+            phase: SpectrumPhase::Hidden,
+            opacity: 0.0,
+        }
+    }
+
+    pub fn sync(&mut self, spectrum: &spectrum::Spectrum, visible: bool, reduced: bool, playing: bool, now: Instant) {
+        self.reduced = reduced;
+        if !visible {
+            if self.visible {
+                spectrum.reset();
+                spectrum.clear();
+            }
+            self.visible = false;
+            self.reset = spectrum.reset_epoch();
+            self.bands = [0; spectrum::BANDS];
+            self.target = [0; spectrum::BANDS];
+            self.sampled = None;
+            self.phase = SpectrumPhase::Hidden;
+            self.opacity = 0.0;
+            spectrum.set_enabled(false);
+            return;
+        }
+        if !self.visible {
+            self.visible = true;
+            self.bands = [0; spectrum::BANDS];
+            self.target = [0; spectrum::BANDS];
+            self.sampled = None;
+            self.phase = if playing && !reduced {
+                SpectrumPhase::Entering(now)
+            } else if playing {
+                SpectrumPhase::Playing
+            } else {
+                SpectrumPhase::Paused
+            };
+        }
+        spectrum.set_enabled(true);
+        let reset = spectrum.reset_epoch();
+        if reset != self.reset {
+            self.reset = reset;
+            self.bands = [0; spectrum::BANDS];
+            self.target = [0; spectrum::BANDS];
+            self.sampled = None;
+            self.phase = if playing && !reduced {
+                SpectrumPhase::Entering(now)
+            } else if playing {
+                SpectrumPhase::Playing
+            } else {
+                SpectrumPhase::Paused
+            };
+        }
+        if playing {
+            if matches!(self.phase, SpectrumPhase::Paused | SpectrumPhase::Pausing(..)) {
+                self.sampled = None;
+                self.phase = if reduced {
+                    SpectrumPhase::Playing
+                } else {
+                    SpectrumPhase::Entering(now)
+                };
+            }
+        } else if matches!(self.phase, SpectrumPhase::Entering(_) | SpectrumPhase::Playing) {
+            self.phase = if reduced {
+                SpectrumPhase::Paused
+            } else {
+                SpectrumPhase::Pausing(now, self.bands)
+            };
+        }
+        if playing {
+            let gap = if reduced { SPECTRUM_SAMPLE } else { Duration::ZERO };
+            let due = self.sampled.is_none_or(|at| now.saturating_duration_since(at) >= gap);
+            if due {
+                self.accept(spectrum.snapshot(), now);
+            }
+        }
+        match self.phase {
+            SpectrumPhase::Entering(started) => {
+                let elapsed = now.saturating_duration_since(started);
+                if reduced || elapsed >= SPECTRUM_ENTER {
+                    self.phase = SpectrumPhase::Playing;
+                    self.bands = self.target;
+                    self.opacity = 1.0;
+                } else {
+                    let amount = eased(elapsed, SPECTRUM_ENTER);
+                    self.bands = scaled_bands(&self.target, amount);
+                    self.opacity = amount;
+                }
+            }
+            SpectrumPhase::Pausing(started, from) => {
+                let elapsed = now.saturating_duration_since(started);
+                if reduced || elapsed >= SPECTRUM_EXIT {
+                    self.phase = SpectrumPhase::Paused;
+                    self.bands = [0; spectrum::BANDS];
+                    self.opacity = 0.0;
+                } else {
+                    let amount = 1.0 - eased(elapsed, SPECTRUM_EXIT);
+                    self.bands = scaled_bands(&from, amount);
+                    self.opacity = amount;
+                }
+            }
+            SpectrumPhase::Playing => {
+                self.bands = self.target;
+                self.opacity = 1.0;
+            }
+            SpectrumPhase::Paused | SpectrumPhase::Hidden => {
+                self.bands = [0; spectrum::BANDS];
+                self.opacity = 0.0;
+            }
+        }
+    }
+
+    fn accept(&mut self, snapshot: Option<Snapshot>, now: Instant) {
+        if let Some(snapshot) = snapshot {
+            self.target = snapshot.bands;
+            self.sampled = Some(now);
+            if !self.animating() {
+                self.bands = snapshot.bands;
+            }
+        }
+    }
+
+    fn animating(&self) -> bool {
+        matches!(self.phase, SpectrumPhase::Entering(_) | SpectrumPhase::Pausing(..))
+    }
+
+    pub fn bands(&self) -> &[u8; spectrum::BANDS] {
+        &self.bands
+    }
+
+    pub fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    pub fn tick(&self, ctx: &egui::Context, playing: bool, renderable: bool) {
+        if !self.visible || !renderable || (!playing && !matches!(self.phase, SpectrumPhase::Pausing(..))) {
+            return;
+        }
+        let cadence = if self.reduced {
+            crate::motion::Cadence::SpectrumSample
+        } else {
+            crate::motion::Cadence::Frame
+        };
+        crate::motion::schedule(ctx, cadence);
+    }
+}
+
+static VINYL_POINTS: LazyLock<Vec<Vec2>> = LazyLock::new(|| expressive::Glyph::Circle.sample(expressive::SAMPLES));
+
+pub struct VinylView {
+    phase: f32,
+    speed: f32,
+    target: f32,
+    last: Option<Instant>,
+    returning: Option<(Instant, f32, f32)>,
+    key: String,
+    reduced: bool,
+}
+
+impl VinylView {
+    pub fn new() -> Self {
+        Self {
+            phase: 0.0,
+            speed: 0.0,
+            target: 0.0,
+            last: None,
+            returning: None,
+            key: String::new(),
+            reduced: false,
+        }
+    }
+
+    pub fn sync(&mut self, key: &str, playing: bool, visible: bool, spin: bool, reduced: bool) {
+        self.sync_at(key, playing, visible, spin, reduced, Instant::now());
+    }
+
+    fn sync_at(&mut self, key: &str, playing: bool, visible: bool, spin: bool, reduced: bool, now: Instant) {
+        self.reduced = reduced;
+        if key.is_empty() {
+            self.key.clear();
+            self.reset_motion();
+            self.phase = 0.0;
+            return;
+        }
+        if self.key != key {
+            self.key.clear();
+            self.key.push_str(key);
+        }
+        if reduced {
+            self.reset_motion();
+            self.phase = 0.0;
+            return;
+        }
+        if spin {
+            self.returning = None;
+        }
+        if !visible {
+            self.speed = 0.0;
+            self.target = 0.0;
+            self.last = None;
+            self.advance_return(now);
+            return;
+        }
+        if !spin {
+            self.target = 0.0;
+            if self.returning.is_some() {
+                self.advance_return(now);
+                return;
+            }
+            self.advance_speed(now);
+            if self.speed == 0.0 {
+                self.start_return(now);
+                self.advance_return(now);
+            }
+            return;
+        }
+        self.target = if playing { VINYL_SPEED } else { 0.0 };
+        self.advance_speed(now);
+    }
+
+    fn advance_speed(&mut self, now: Instant) {
+        let Some(last) = self.last else {
+            self.last = Some(now);
+            return;
+        };
+        let seconds = now.saturating_duration_since(last).min(VINYL_STEP).as_secs_f32();
+        let response = if self.target > self.speed { VINYL_ACCEL } else { VINYL_DECEL };
+        let amount = 1.0 - (-seconds / response).exp();
+        self.speed += (self.target - self.speed) * amount;
+        if (self.speed - self.target).abs() < VINYL_STOPPED {
+            self.speed = self.target;
+        }
+        self.phase = (self.phase + self.speed * seconds).rem_euclid(TAU);
+        self.last = Some(now);
+    }
+
+    fn start_return(&mut self, now: Instant) {
+        let from = self.phase.rem_euclid(TAU);
+        let forward = (TAU - from).rem_euclid(TAU);
+        let delta = if forward > TAU * 0.5 { forward - TAU } else { forward };
+        self.returning = Some((now, from, delta));
+    }
+
+    fn advance_return(&mut self, now: Instant) {
+        let Some((started, from, delta)) = self.returning else {
+            return;
+        };
+        let elapsed = now.saturating_duration_since(started);
+        self.phase = (from + delta * eased(elapsed, VINYL_RETURN)).rem_euclid(TAU);
+        if elapsed >= VINYL_RETURN {
+            self.phase = 0.0;
+            self.reset_motion();
+        }
+    }
+
+    fn reset_motion(&mut self) {
+        self.speed = 0.0;
+        self.target = 0.0;
+        self.last = None;
+        self.returning = None;
+    }
+
+    pub fn tick(&self, ctx: &egui::Context, visible: bool) {
+        if !visible || self.reduced || (self.returning.is_none() && self.target == 0.0 && self.speed == 0.0) {
+            return;
+        }
+        crate::motion::schedule(ctx, crate::motion::Cadence::Frame);
+    }
+
+    pub fn phase(&self) -> f32 {
+        self.phase
+    }
+}
+
+fn eased(elapsed: Duration, total: Duration) -> f32 {
+    let progress = (elapsed.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0);
+    progress * progress * (3.0 - 2.0 * progress)
+}
+
+fn scaled_bands(bands: &[u8; spectrum::BANDS], amount: f32) -> [u8; spectrum::BANDS] {
+    std::array::from_fn(|index| (bands[index] as f32 * amount).round().clamp(0.0, 255.0) as u8)
+}
+
 #[cfg(windows)]
 pub struct TitleBar {
     window: isize,
@@ -536,24 +878,48 @@ fn sync_theme(ctx: &egui::Context, generation: u64) {
     }
 }
 
-fn palette_request(has_current: bool, tint: Option<Color32>) -> theme::Request {
-    match (has_current, tint) {
+fn palette_request(follow_cover: bool, tint: Option<Color32>) -> theme::Request {
+    match (follow_cover, tint) {
         (false, _) => theme::Request::Wallpaper,
         (true, Some(tint)) => theme::Request::Cover(tint),
         (true, None) => theme::Request::Keep,
     }
 }
 
+fn cover_palette_tint(dynamic_colors: bool, tint: Option<Color32>) -> Option<Color32> {
+    if dynamic_colors { tint } else { None }
+}
+
+fn stage_color(dynamic_colors: bool, has_song: bool, ctx: &egui::Context, cover_tint: Option<Color32>) -> Color32 {
+    if dynamic_colors && has_song {
+        playing_mood(ctx, cover_tint)
+    } else {
+        theme::panel()
+    }
+}
+
+fn side_panels(width: f32, queue_wanted: bool, lyrics_wanted: bool) -> (bool, bool, bool) {
+    let queue_fits = queue_wanted && width >= QUEUE_MIN_WINDOW;
+    let queue_instead = queue_wanted && !queue_fits;
+    let beside_lyrics = width - if queue_fits { QUEUE_WIDTH } else { 0.0 };
+    let lyrics_fits = lyrics_wanted && beside_lyrics >= LYRICS_MIN_WINDOW;
+    (queue_fits, queue_instead, lyrics_fits)
+}
+
 pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     let playing = app.playing() && !app.player.loading();
     let current = app.now_playing();
-    let cover_tint = current.and_then(|item| playing_tint(app, ctx, item));
-    let generation = theme::sync(ctx, palette_request(current.is_some(), cover_tint));
+    let cover_tint = if app.saved.dynamic_colors {
+        current.and_then(|item| playing_tint(app, ctx, item))
+    } else {
+        None
+    };
+    let generation = theme::sync(ctx, palette_request(app.saved.dynamic_colors && current.is_some(), cover_tint));
     sync_theme(ctx, generation);
     motion::tick(ctx);
     let mut out = Vec::new();
     let plain = |fill: Color32| Frame::new().fill(fill);
-    let stage_tint = playing_mood(ctx, cover_tint);
+    let stage_tint = stage_color(app.saved.dynamic_colors, current.is_some(), ctx, cover_tint);
     let waves = waves_for(app, ctx, playing);
     motion::wave_tick(ctx, playing, waves.level);
     let scrub = egui::TopBottomPanel::bottom("player")
@@ -580,9 +946,10 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             .show_separator_line(false)
             .frame(plain(theme::panel()))
             .show(ctx, |ui| sidebar(app, ui, &mut out));
+        let width = ctx.content_rect().width();
         let queue_wanted = app.saved.queue_open;
-        let queue_fits = queue_wanted && ctx.content_rect().width() >= QUEUE_MIN_WINDOW;
-        let queue_instead = queue_wanted && !queue_fits;
+        let lyrics_wanted = app.saved.lyrics_open && app.now_playing().is_some();
+        let (queue_fits, queue_instead, lyrics_fits) = side_panels(width, queue_wanted, lyrics_wanted);
         forget_scroll(false);
         let beside = Id::new("queue-beside");
         if !queue_wanted || ctx.data(|data| data.get_temp::<bool>(beside)) != Some(queue_fits) {
@@ -595,11 +962,17 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             .show_separator_line(false)
             .frame(plain(theme::panel()))
             .show_animated(ctx, queue_fits, |ui| queue_panel(app, ui, &mut out, stage_tint, waves));
+        egui::SidePanel::right("lyrics")
+            .exact_width(LYRICS_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(plain(theme::panel()))
+            .show_animated(ctx, lyrics_fits, |ui| lyrics_panel(app, ui, &mut out, stage_tint));
         egui::CentralPanel::default().frame(plain(theme::base())).show(ctx, |ui| {
             if queue_instead {
                 queue_panel(app, ui, &mut out, stage_tint, waves);
             } else {
-                content(app, ui, &mut out);
+                content(app, ui, &mut out, stage_tint, waves);
             }
         });
     }
@@ -622,6 +995,7 @@ pub struct OverlayEntry {
 #[derive(Clone, PartialEq)]
 pub struct OverlayView {
     pub controls: bool,
+    pub cover_visible: bool,
     pub playing: bool,
     pub position_ms: u64,
     pub duration_ms: u64,
@@ -646,6 +1020,7 @@ impl OverlayView {
         };
         Self {
             controls: app.saved.overlay_controls,
+            cover_visible: app.saved.overlay_cover,
             cover_shape: app.saved.cover_shape,
             playing: app.playing(),
             position_ms: app.player.position_ms(),
@@ -867,7 +1242,7 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
         .ctx()
         .input(|input| input.pointer.hover_pos())
         .is_some_and(|pointer| card.contains(pointer));
-    let seen = ui.ctx().animate_bool_with_time(Id::new("overlay-hover"), over_card, HOVER_TIME);
+    let seen = animated_bool(ui.ctx(), Id::new("overlay-hover"), over_card, HOVER_TIME);
     let close_tone = theme::muted().gamma_multiply(egui::lerp(OVERLAY_CLOSE_DIM..=1.0, seen));
     if icon_button(
         ui,
@@ -883,16 +1258,21 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
         out.push(Action::ToggleOverlay);
     }
     let cover = Rect::from_min_size(inner.min, Vec2::splat(OVERLAY_ART));
-    let (left, width) = (cover.right() + 12.0, inner.right() - cover.right() - 52.0);
+    let left = if view.cover_visible { cover.right() + 12.0 } else { inner.left() };
+    let width = inner.right() - left - 52.0;
     match &view.track {
         Some(track) => {
-            self::cover(ui, art, &track.cover, cover, view.cover_shape, false);
+            if view.cover_visible {
+                self::cover(ui, art, &track.cover, cover, view.cover_shape, false);
+            }
             let (title, byline) = (pos2(left, cover.center().y - 10.0), pos2(left, cover.center().y + 10.0));
             label(ui, title, Align2::LEFT_CENTER, &track.title, medium(14.0), theme::text(), width);
             label(ui, byline, Align2::LEFT_CENTER, &track.subtitle, sans(12.5), theme::muted(), width);
         }
         None => {
-            ui.painter().rect_filled(cover, 8.0, theme::raised());
+            if view.cover_visible {
+                ui.painter().rect_filled(cover, 8.0, theme::raised());
+            }
             let at = pos2(left, cover.center().y);
             label(ui, at, Align2::LEFT_CENTER, "Nothing playing", medium(14.0), theme::muted(), width);
         }
@@ -948,6 +1328,7 @@ fn overlay_card(view: &OverlayView, art: &Art, ui: &mut Ui, out: &mut Vec<Action
                 ink: theme::text(),
                 shape: view.cover_shape,
                 current: false,
+                cover_visible: view.cover_visible,
             },
         );
         label(ui, below, Align2::LEFT_CENTER, &entry.subtitle, sans(12.5), theme::muted(), width);
@@ -1108,9 +1489,15 @@ fn eyebrow(ui: &mut Ui, text: &str, inset: f32) {
     );
 }
 
+fn animated_bool(ctx: &egui::Context, id: Id, on: bool, time: f32) -> f32 {
+    if motion::reduced() {
+        return if on { 1.0 } else { 0.0 };
+    }
+    ctx.animate_bool_with_time(id, on, time)
+}
+
 fn hover_of(ui: &Ui, response: &Response) -> f32 {
-    ui.ctx()
-        .animate_bool_with_time(response.id, response.hovered() || response.has_focus(), HOVER_TIME)
+    animated_bool(ui.ctx(), response.id, response.hovered() || response.has_focus(), HOVER_TIME)
 }
 
 fn describe(response: &Response, name: &str) {
@@ -1128,15 +1515,21 @@ fn icon_button(ui: &Ui, rect: Rect, id: Id, symbol: &str, font: FontId, color: C
     let response = ui.interact(rect, id, Sense::click());
     let hover = hover_of(ui, &response);
     let pressed = if response.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-    let morph = expressive::spring(ui.ctx(), id.with("press"), pressed, expressive::FAST_SPATIAL);
+    let morph = expressive::spring(ui.ctx(), id.with("press"), pressed, expressive::EMPHASIZED_SPATIAL);
     let slot = rect.shrink(pressed * 1.5);
     let fill = if hover > 0.01 || morph > 0.01 {
-        translucent(theme::secondary_container(), 0.5 + 0.5 * hover)
+        theme::translucent(theme::glass(), 0.5 + 0.5 * hover)
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter()
-        .add(expressive::morph(Glyph::Circle, Glyph::Cookie9, morph, slot, fill, Stroke::NONE));
+    ui.painter().add(expressive::morph(
+        Glyph::Circle,
+        Glyph::Cookie9,
+        morph,
+        slot,
+        fill,
+        Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.5 + 0.5 * hover)),
+    ));
     let tone = if color == theme::muted() || color == theme::faint() {
         color.lerp_to_gamma(theme::text(), hover)
     } else {
@@ -1223,7 +1616,7 @@ fn cover(ui: &Ui, art: &Art, url: &str, rect: Rect, shape: usize, circular: bool
 }
 
 fn morph_cover(ui: &Ui, art: &Art, url: &str, rect: Rect, shape: usize, id: Id) {
-    let amount = expressive::spring_keyed(ui.ctx(), id, &format!("{shape}:{url}"), 1.0, expressive::FAST_SPATIAL);
+    let amount = expressive::spring_hashed(ui.ctx(), id, &(shape, url), 1.0, expressive::FAST_SPATIAL);
     let points = expressive::morph_outline(Glyph::Circle, expressive::cover_shape(shape), amount);
     match art.get(ui.ctx(), url, rect.width()) {
         Some(picture) => {
@@ -1235,6 +1628,46 @@ fn morph_cover(ui: &Ui, art: &Art, url: &str, rect: Rect, shape: usize, id: Id) 
                 .add(expressive::outline_shape(points, rect, theme::surface_variant(), Stroke::NONE));
         }
     }
+}
+
+fn draw_vinyl(painter: &egui::Painter, rect: Rect, phase: f32, tint: Color32) {
+    let center = rect.center();
+    let radius = rect.width() * 0.5;
+    let body = theme::surface_variant()
+        .lerp_to_gamma(Color32::BLACK, 0.55)
+        .lerp_to_gamma(tint, 0.10);
+    painter.add(Shape::Circle(CircleShape {
+        center,
+        radius,
+        fill: body,
+        stroke: Stroke::new(1.0_f32, translucent(tint, 0.18)),
+    }));
+    painter.circle_stroke(center, radius * 0.97, Stroke::new(1.0_f32, translucent(theme::text(), 0.06)));
+    for index in 0..VINYL_GROOVES {
+        let fraction = 0.62 + index as f32 * 0.07;
+        painter.circle_stroke(center, radius * fraction, Stroke::new(1.0_f32, translucent(theme::text(), 0.045)));
+    }
+    let (sin, cos) = phase.sin_cos();
+    for side in [1.0, -1.0] {
+        let direction = vec2(cos * side, sin * side);
+        painter.line_segment(
+            [center + direction * radius * 0.28, center + direction * radius * 0.92],
+            Stroke::new(2.0_f32, translucent(tint, 0.16)),
+        );
+    }
+}
+
+fn vinyl_label(ui: &Ui, art: &Art, url: &str, rect: Rect, phase: f32) {
+    match art.get(ui.ctx(), url, rect.width()) {
+        Some(picture) => ui.painter().add(expressive::textured_outline_rotated(
+            rect,
+            &VINYL_POINTS,
+            picture.id,
+            Color32::WHITE,
+            phase,
+        )),
+        None => ui.painter().add(Glyph::Circle.shape(rect, theme::surface_variant(), Stroke::NONE)),
+    };
 }
 
 fn bars(ui: &Ui, center: Pos2, moving: bool) {
@@ -1260,10 +1693,10 @@ fn clock(ms: u64) -> String {
 }
 
 fn menu_row(ui: &mut Ui, symbol: &str, font: FontId, tint: Color32, text: &str) -> Response {
-    wide_row(ui, vec2(MENU_WIDTH, 38.0), symbol, font, tint, text)
+    wide_row(ui, vec2(MENU_WIDTH, 38.0), symbol, font, tint, text, None)
 }
 
-fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, text: &str) -> Response {
+fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, text: &str, description: Option<&str>) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = hover_of(ui, &response);
     ui.painter()
@@ -1275,22 +1708,38 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
     };
     ui.painter()
         .text(pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, symbol, font, tone);
+    let title_y = if description.is_some() {
+        rect.center().y - 8.0
+    } else {
+        rect.center().y
+    };
     label(
         ui,
-        pos2(rect.left() + 46.0, rect.center().y),
+        pos2(rect.left() + 46.0, title_y),
         Align2::LEFT_CENTER,
         text,
         medium(13.5),
         theme::text(),
         rect.width() - 58.0,
     );
+    if let Some(description) = description {
+        label(
+            ui,
+            pos2(rect.left() + 46.0, rect.center().y + 11.0),
+            Align2::LEFT_CENTER,
+            description,
+            sans(11.5),
+            theme::faint(),
+            rect.width() - 58.0,
+        );
+    }
     describe(&response, text);
     response
 }
 
-fn switch_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, on: bool) -> bool {
-    let response = wide_row(ui, size, symbol, glyph(17.0), theme::muted(), text);
-    let lit = ui.ctx().animate_bool_with_time(response.id.with("switch"), on, HOVER_TIME);
+fn switch_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, description: Option<&str>, on: bool) -> bool {
+    let response = wide_row(ui, size, symbol, glyph(17.0), theme::muted(), text, description);
+    let lit = animated_bool(ui.ctx(), response.id.with("switch"), on, HOVER_TIME);
     let track = Rect::from_center_size(pos2(response.rect.right() - 27.0, response.rect.center().y), vec2(30.0, 18.0));
     ui.painter().rect_filled(
         track,
@@ -1302,6 +1751,17 @@ fn switch_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, on: bool) -> bo
         .circle_filled(knob, 6.0, theme::outline().lerp_to_gamma(theme::on_primary(), lit));
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, text));
     response.clicked()
+}
+
+fn toggle_row(ui: &mut Ui, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
+    ui.scope(|ui| {
+        if !enabled {
+            ui.disable();
+            ui.multiply_opacity(0.45);
+        }
+        switch_row(ui, vec2(ui.available_width(), SETTING_ROW), symbol, text, description, on)
+    })
+    .inner
 }
 
 fn menu_divider(ui: &mut Ui) {
@@ -1390,7 +1850,7 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
         .then(|| ui.interact(more_slot, response.id.with("more"), Sense::click()));
     let more_open = more.as_ref().is_some_and(|more| egui::Popup::menu(more).is_open());
     let engaged = response.hovered() || response.context_menu_opened() || more_open;
-    let hover = ui.ctx().animate_bool_with_time(response.id, engaged, HOVER_TIME);
+    let hover = animated_bool(ui.ctx(), response.id, engaged, HOVER_TIME);
     let playing = cx.is_playing(item);
     let mid = rect.center().y;
     ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.06 * hover));
@@ -1511,7 +1971,8 @@ fn track_row(ui: &mut Ui, cx: &mut Cx, items: &[Item], index: usize, number: Opt
 fn card(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: Id) {
     let item = &items[index];
     let response = ui.interact(cell, id, Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(
+    let hover = animated_bool(
+        ui.ctx(),
         id,
         response.hovered() || response.has_focus() || response.context_menu_opened(),
         0.14,
@@ -1566,7 +2027,8 @@ fn card(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: Id) 
 fn compact(ui: &Ui, cx: &mut Cx, items: &[Item], index: usize, cell: Rect, id: Id) {
     let item = &items[index];
     let response = ui.interact(cell, id, Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(
+    let hover = animated_bool(
+        ui.ctx(),
         id,
         response.hovered() || response.has_focus() || response.context_menu_opened(),
         HOVER_TIME,
@@ -1962,7 +2424,7 @@ fn local_toolbar(ui: &mut Ui, cx: &mut Cx, filter: &mut String, id: Id, sort: Op
             },
         )
         .inner;
-    let focus = ui.ctx().animate_bool_with_time(id.with("filter-focus"), response.has_focus(), 0.12);
+    let focus = animated_bool(ui.ctx(), id.with("filter-focus"), response.has_focus(), 0.12);
     let stroke = Stroke::new(1.0 + focus, theme::outline().lerp_to_gamma(theme::primary(), focus));
     ui.painter().set(
         background,
@@ -2288,6 +2750,101 @@ fn wave_seam(ui: &Ui, strip: Rect, color: Color32, ripple: f32, phase: f32, leve
     wave_band(ui.painter(), strip, color, wave_surface(ripple, level, phase), phase);
 }
 
+#[derive(Clone, Copy, Debug)]
+struct SpectrumLayout {
+    card: Option<Rect>,
+    strip: Rect,
+}
+
+fn spectrum_layout(stage: Rect, area: Rect, focused: bool, visible: bool, position: SpectrumPosition) -> SpectrumLayout {
+    let card_left = stage.right();
+    let card_right = area.right() - 24.0;
+    let card_top = area.top() + 24.0;
+    let edge = (area.bottom() - SPECTRUM_BOTTOM).max(area.top());
+    let (strip_top, strip_bottom) = if position == SpectrumPosition::Bottom {
+        let top = edge - SPECTRUM_HEIGHT.min(edge - area.top());
+        (top, edge)
+    } else {
+        let top = (area.top() + SPECTRUM_TOP).min(area.bottom());
+        (top, top + SPECTRUM_HEIGHT.min(area.bottom() - top))
+    };
+    let card_bottom = if position == SpectrumPosition::Bottom && visible {
+        strip_top - SPECTRUM_CARD_GAP
+    } else {
+        edge
+    };
+    let card = if !focused && stage.width() > 160.0 && card_right > card_left && card_bottom > card_top + 56.0 {
+        Some(Rect::from_min_max(pos2(card_left, card_top), pos2(card_right, card_bottom)))
+    } else {
+        None
+    };
+    let (left, right) = match (position, card) {
+        (SpectrumPosition::Bottom, Some(card)) => (card.left() + SPECTRUM_CARD_INSET, card.right() - SPECTRUM_CARD_INSET),
+        _ => (stage.left() + SPECTRUM_LEFT_CLEARANCE, stage.right() - SPECTRUM_RIGHT_MARGIN),
+    };
+    let (left, right) = if right > left {
+        (left.max(area.left()), right.min(area.right()))
+    } else {
+        let fallback_left = (area.left() + 124.0).max(stage.left() + 12.0);
+        let fallback_right = area.right() - 24.0;
+        if fallback_right > fallback_left {
+            (fallback_left, fallback_right)
+        } else {
+            (area.left() + 12.0, area.right() - 12.0)
+        }
+    };
+    let left = left.max(area.left()).min(area.right());
+    let right = right.min(area.right()).max(left);
+    let strip = if visible {
+        Rect::from_min_max(pos2(left, strip_top), pos2(right, strip_bottom))
+    } else {
+        Rect::NOTHING
+    };
+    SpectrumLayout { card, strip }
+}
+
+fn spectrum_color(fraction: f32, tint: Color32) -> Color32 {
+    let base = theme::primary().lerp_to_gamma(tint, 0.22);
+    let middle = theme::secondary().lerp_to_gamma(tint, 0.18);
+    let peak = theme::tertiary().lerp_to_gamma(theme::accent(), 0.35);
+    if fraction < 0.55 {
+        base.lerp_to_gamma(middle, fraction / 0.55)
+    } else {
+        middle.lerp_to_gamma(peak, (fraction - 0.55) / 0.45)
+    }
+}
+
+fn spectrum_slot(strip: Rect, index: usize) -> Rect {
+    let step = strip.width() / spectrum::BANDS as f32;
+    let gap = SPECTRUM_GAP.min(step * 0.35);
+    let width = (step - gap).max(0.75);
+    Rect::from_min_size(pos2(strip.left() + index as f32 * step, strip.top()), vec2(width, strip.height()))
+}
+
+fn spectrum_bar(slot: Rect, value: u8) -> Option<(Rect, f32)> {
+    if value == 0 {
+        return None;
+    }
+    let fraction = (value as f32 / 255.0).clamp(0.0, 1.0);
+    let height = (fraction * slot.height()).max(1.0);
+    Some((Rect::from_min_max(pos2(slot.left(), slot.bottom() - height), slot.max), fraction))
+}
+
+fn spectrum_bars(ui: &Ui, strip: Rect, bands: &[u8; spectrum::BANDS], tint: Color32, opacity: f32) {
+    if strip.width() <= 0.0 || opacity <= 0.0 {
+        return;
+    }
+    let track = translucent(theme::outline_variant(), 0.16 * opacity);
+    for (index, value) in bands.iter().enumerate() {
+        let slot = spectrum_slot(strip, index);
+        ui.painter().rect_filled(slot, 2.0, track);
+        if let Some((bar, fraction)) = spectrum_bar(slot, *value) {
+            ui.painter()
+                .rect_filled(bar, 2.0, translucent(spectrum_color(fraction, tint), opacity));
+        }
+    }
+}
+
 fn waves_for(app: &App, ctx: &egui::Context, playing: bool) -> Waves {
     let level = if motion::reduced() {
         0.0
@@ -2295,12 +2852,12 @@ fn waves_for(app: &App, ctx: &egui::Context, playing: bool) -> Waves {
         expressive::spring(ctx, Id::new("wave-level"), if playing { 1.0 } else { 0.0 }, expressive::WAVE_LEVEL).clamp(0.0, 1.0)
     };
     let phase = motion::wave_phase(ctx, playing, level);
-    let spring = |id: &str, key: &str| wave_amplitude(expressive::spring_keyed(ctx, Id::new(id), key, 1.0, expressive::WAVE));
+    let spring = |id: &str, key: bool| wave_amplitude(expressive::spring_keyed_value(ctx, Id::new(id), key, 1.0, expressive::WAVE));
     Waves {
-        bar: spring("wave-bar", &app.expanded.to_string()),
-        stage: spring("wave-stage", &app.expanded.to_string()),
-        queue: spring("wave-queue", &app.saved.queue_open.to_string()),
-        card: spring("wave-card", &app.saved.lyrics_open.to_string()),
+        bar: spring("wave-bar", app.expanded),
+        stage: spring("wave-stage", app.expanded),
+        queue: spring("wave-queue", app.saved.queue_open),
+        card: spring("wave-card", app.saved.lyrics_open),
         phase,
         level,
     }
@@ -2311,18 +2868,13 @@ fn entrance(ui: &Ui, scene: Id) -> f32 {
         return 1.0;
     }
     let now = ui.input(|input| input.time);
-    let started = ui.data_mut(|data| {
-        let shown = data.get_temp_mut_or_insert_with(Id::new("entrance"), || (scene, f64::NEG_INFINITY));
-        if shown.0 != scene {
-            *shown = (scene, now);
-        }
-        shown.1
-    });
-    let progress = ((now - started) / PAGE_FADE).min(1.0) as f32;
+    let key = Id::new(("entrance", scene));
+    let started = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(key, || now));
+    let progress = ((now - started) / PAGE_FADE).clamp(0.0, 1.0) as f32;
     if progress < 1.0 {
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
-    progress * (2.0 - progress)
+    expressive::smoothstep(progress)
 }
 
 fn sticky(ui: &Ui, strip: Rect, title: &str, playable: bool) -> bool {
@@ -2335,7 +2887,7 @@ fn sticky(ui: &Ui, strip: Rect, title: &str, playable: bool) -> bool {
         let play = ui.interact(slot, Id::new("sticky-play"), Sense::click());
         let hover = hover_of(ui, &play);
         let pressed = if play.is_pointer_button_down_on() { 1.0 } else { 0.0 };
-        let lift = expressive::spring(ui.ctx(), play.id.with("fab"), hover, expressive::FAST_SPATIAL);
+        let lift = expressive::spring(ui.ctx(), play.id.with("fab"), hover, expressive::EMPHASIZED_SPATIAL);
         let fab = Rect::from_center_size(slot.center(), Vec2::splat(38.0 + 4.0 * lift - 2.0 * pressed));
         ui.painter().add(expressive::morph(
             Glyph::Circle,
@@ -2388,20 +2940,30 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
     left += 10.0;
 
-    let field = Rect::from_min_size(
-        pos2(left, mid - 21.0),
-        vec2((bar.right() - PAGE_MARGIN as f32 - left).min(440.0), 42.0),
-    );
+    let available = (bar.right() - PAGE_MARGIN as f32 - left).max(0.0);
+    let field_width = available.clamp(180.0, 440.0);
+    let compact = field_width < 320.0;
+    let field = Rect::from_min_size(pos2(left, mid - 21.0), vec2(field_width, 42.0));
     let background = ui.painter().add(Shape::Noop);
     ui.painter().text(
-        pos2(field.left() + 22.0, mid),
+        pos2(field.left() + 20.0, mid),
         Align2::CENTER_CENTER,
         icon::MAGNIFYING_GLASS,
         glyph(17.0),
         theme::muted(),
     );
-    let input = Rect::from_min_max(pos2(field.left() + 44.0, field.top()), pos2(field.right() - 64.0, field.bottom()));
+    let input_left = field.left() + 42.0;
+    let input_right = if app.query.is_empty() {
+        field.right() - if compact { 14.0 } else { 66.0 }
+    } else {
+        field.right() - 44.0
+    };
+    let input = Rect::from_min_max(
+        pos2(input_left, field.top()),
+        pos2(input_right.max(input_left + 24.0), field.bottom()),
+    );
     let layout = egui::Layout::left_to_right(Align::Center);
+    let hint = if compact { "Search" } else { "Search songs, albums, artists" };
     let response = ui
         .scope_builder(UiBuilder::new().max_rect(input).layout(layout), |ui| {
             let edit = egui::TextEdit::singleline(&mut app.query)
@@ -2411,7 +2973,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 .desired_width(input.width())
                 .font(sans(14.5))
                 .text_color(theme::text())
-                .hint_text(RichText::new("Search songs, albums, artists").color(theme::faint()));
+                .hint_text(RichText::new(hint).color(theme::faint()));
             ui.add(edit)
         })
         .inner;
@@ -2426,7 +2988,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         app.typed = None;
         out.push(Action::Go(Route::Search(query.to_owned())));
     }
-    let focus = ui.ctx().animate_bool_with_time(Id::new("search-focus"), response.has_focus(), 0.12);
+    let focus = animated_bool(ui.ctx(), Id::new("search-focus"), response.has_focus(), 0.12);
     let stroke = Stroke::new(1.0 + focus, theme::outline().lerp_to_gamma(theme::primary(), focus));
     ui.painter().set(
         background,
@@ -2434,13 +2996,15 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     );
     let trailing = pos2(field.right() - 24.0, mid);
     if app.query.is_empty() {
-        ui.painter().text(
-            pos2(field.right() - 16.0, mid),
-            Align2::RIGHT_CENTER,
-            "Ctrl K",
-            sans(12.0),
-            theme::faint(),
-        );
+        if !compact {
+            ui.painter().text(
+                pos2(field.right() - 16.0, mid),
+                Align2::RIGHT_CENTER,
+                "Ctrl K",
+                sans(12.0),
+                theme::faint(),
+            );
+        }
     } else if icon_button(
         ui,
         Rect::from_center_size(trailing, Vec2::splat(30.0)),
@@ -2459,7 +3023,7 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     ui.allocate_rect(bar, Sense::hover());
 }
 
-fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
+fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, waves: Waves) {
     let area = ui.max_rect();
     let route = app.route().clone();
     let header = match app.pages.get(&route) {
@@ -2468,8 +3032,15 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     };
     let playing = app.now_playing().map(|item| (app.saved.covers.of(item), BAR_ART));
     let picture = |source: Option<(&str, f32)>| source.and_then(|(thumb, size)| app.art.get(ui.ctx(), thumb, size));
-    let tint = picture(header).or_else(|| picture(playing)).map(|picture| picture.tint);
-    let glow = mood(ui, "ambient", tint, theme::base(), 0.36);
+    let tint = cover_palette_tint(
+        app.saved.dynamic_colors,
+        picture(header).or_else(|| picture(playing)).map(|picture| picture.tint),
+    );
+    let glow = if app.saved.dynamic_colors {
+        mood(ui, "ambient", tint, theme::base(), 0.36)
+    } else {
+        theme::base()
+    };
     let haze = Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height())));
     wash(ui.painter(), haze, glow, theme::base());
     backdrop_shapes(ui, haze, motion::clock(ui.ctx()));
@@ -2522,16 +3093,15 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
                 Route::Recent => recent_view(ui, &mut cx, &app.saved.recent, &mut local_filter),
                 Route::Settings => settings(ui, app, cx.out),
                 Route::Search(query) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, Some(query)),
-                Route::Home | Route::Browse(_) | Route::Section(..) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, None),
+                Route::Home => home_view(app, ui, &mut cx, stage, waves),
+                Route::Browse(_) | Route::Section(..) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, None),
             }
         });
     });
     app.local_filter = local_filter;
 
     let past_hero = scrolled.state.offset.y > HERO_ART - 36.0;
-    let stuck = ui
-        .ctx()
-        .animate_bool_with_time(Id::new("sticky"), headline.is_some() && past_hero, 0.16);
+    let stuck = animated_bool(ui.ctx(), Id::new("sticky"), headline.is_some() && past_hero, 0.16);
     let Some((title, playable)) = headline.filter(|_| stuck > 0.0) else {
         return;
     };
@@ -2554,6 +3124,329 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         };
         out.push(Action::Play(songs, 0));
     }
+}
+
+struct FeaturedLayout {
+    compact: bool,
+    height: f32,
+    art: f32,
+    left: f32,
+    text_width: f32,
+    controls_right: f32,
+}
+
+struct FeaturedAreas {
+    cover: Rect,
+    text: Rect,
+    controls: Rect,
+}
+
+impl FeaturedLayout {
+    fn areas(&self, slot: Rect) -> FeaturedAreas {
+        let cover = Rect::from_min_size(slot.min + vec2(20.0, 18.0), Vec2::splat(self.art));
+        let text = Rect::from_min_max(
+            pos2(slot.left() + self.left, cover.top() + 12.0),
+            pos2(slot.left() + self.left + self.text_width, cover.top() + 72.0),
+        );
+        let controls = Rect::from_min_max(
+            pos2(slot.left() + self.left + 2.0, slot.bottom() - 49.0),
+            pos2(slot.left() + self.controls_right, slot.bottom() - 11.0),
+        );
+        FeaturedAreas { cover, text, controls }
+    }
+}
+
+fn featured_layout(width: f32) -> FeaturedLayout {
+    let compact = width < 640.0;
+    let height = if compact { 148.0 } else { 182.0 };
+    let art = height - 36.0;
+    let left = 20.0 + art + 22.0;
+    let right = (width - 20.0).max(left + 80.0);
+    FeaturedLayout {
+        compact,
+        height,
+        art,
+        left,
+        text_width: right - left,
+        controls_right: left + 121.0 + 19.0,
+    }
+}
+
+fn home_featured(app: &App, ui: &mut Ui, cx: &mut Cx, stage: Color32, waves: Waves) {
+    let width = ui.available_width();
+    let layout = featured_layout(width);
+    let (slot, _) = ui.allocate_exact_size(vec2(width, layout.height), Sense::hover());
+    let fill = theme::raised().lerp_to_gamma(stage, 0.24);
+    ui.painter().rect_filled(slot, expressive::RADIUS_XL, fill);
+    let seam = Rect::from_min_max(slot.min, pos2(slot.right(), slot.top() + WAVE_HEIGHT));
+    wave_seam(ui, seam, translucent(fill, 0.2), waves.card, waves.phase, waves.level);
+    let areas = layout.areas(slot);
+    let art = areas.cover;
+    let left = areas.text.left();
+    let text_width = areas.text.width();
+    let Some(item) = app.now_playing() else {
+        ui.painter()
+            .add(Glyph::Cookie12.shape(art, theme::secondary_container(), Stroke::NONE));
+        ui.painter().text(
+            art.center(),
+            Align2::CENTER_CENTER,
+            icon::MUSIC_NOTES,
+            solid(38.0),
+            theme::on_secondary_container(),
+        );
+        label(
+            ui,
+            pos2(left, art.top() + 38.0),
+            Align2::LEFT_CENTER,
+            "Nothing playing",
+            bold(if layout.compact { 19.0 } else { 23.0 }),
+            theme::text(),
+            text_width,
+        );
+        label(
+            ui,
+            pos2(left, art.top() + 64.0),
+            Align2::LEFT_CENTER,
+            "Pick a song from your library to get started.",
+            sans(13.0),
+            theme::muted(),
+            text_width,
+        );
+        let at = pos2(areas.controls.right() - 8.0, areas.controls.center().y);
+        if text_button(ui, at, Id::new("home-featured-liked"), "Liked songs").clicked() {
+            cx.out.push(Action::Go(Route::Liked));
+        }
+        if text_button(ui, at - vec2(110.0, 0.0), Id::new("home-featured-recent"), "Recent").clicked() {
+            cx.out.push(Action::Go(Route::Recent));
+        }
+        return;
+    };
+    morph_cover(
+        ui,
+        cx.art,
+        cx.covers.of(item),
+        art,
+        cx.cover_shape,
+        Id::new(("home-featured", item.video_id.as_str())),
+    );
+    label(
+        ui,
+        pos2(left, art.top() + 30.0),
+        Align2::LEFT_CENTER,
+        &item.title,
+        bold(if layout.compact { 19.0 } else { 24.0 }),
+        theme::text(),
+        text_width,
+    );
+    byline(
+        ui,
+        cx.out,
+        item,
+        Id::new("home-featured-artist"),
+        pos2(left, art.top() + 58.0),
+        medium(14.0),
+        text_width,
+    );
+    let controls = areas.controls.center().y;
+    let last_control = areas.controls.right() - 19.0;
+    let (font, symbol) = if cx.paused {
+        (solid(17.0), icon::PLAY)
+    } else {
+        (solid(17.0), icon::PAUSE)
+    };
+    if icon_button(
+        ui,
+        Rect::from_center_size(pos2(left + 21.0, controls), Vec2::splat(38.0)),
+        Id::new("home-featured-toggle"),
+        symbol,
+        font,
+        theme::text(),
+        if cx.paused { "Play" } else { "Pause" },
+    )
+    .clicked()
+    {
+        cx.out.push(Action::Toggle);
+    }
+    let lyric_tone = if app.saved.lyrics_open { theme::accent() } else { theme::muted() };
+    if icon_button(
+        ui,
+        Rect::from_center_size(pos2(last_control - 50.0, controls), Vec2::splat(38.0)),
+        Id::new("home-featured-lyrics"),
+        icon::SUBTITLES,
+        glyph(18.0),
+        lyric_tone,
+        "Lyrics",
+    )
+    .clicked()
+    {
+        cx.out.push(Action::ShowLyrics(!app.saved.lyrics_open));
+    }
+    if icon_button(
+        ui,
+        Rect::from_center_size(pos2(last_control, controls), Vec2::splat(38.0)),
+        Id::new("home-featured-expand"),
+        icon::ARROWS_OUT_SIMPLE,
+        glyph(18.0),
+        theme::muted(),
+        "Full screen player",
+    )
+    .clicked()
+    {
+        cx.out.push(Action::Expand(true));
+    }
+}
+
+fn home_shelf(ui: &mut Ui, cx: &mut Cx, title: &str, items: &[Item], layout: Layout, limit: usize, all: Option<Route>) {
+    if items.is_empty() {
+        return;
+    }
+    let width = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    label(
+        ui,
+        row.left_center(),
+        Align2::LEFT_CENTER,
+        title,
+        bold(expressive::typography::HEADLINE_MEDIUM),
+        theme::text(),
+        (width - 120.0).max(80.0),
+    );
+    if let Some(route) = all
+        && text_button(ui, row.right_center(), Id::new(("home-shelf", title)), "See all").clicked()
+    {
+        cx.out.push(Action::Go(route));
+    }
+    ui.add_space(6.0);
+    let shown = items.len().min(limit);
+    match layout {
+        Layout::Cards => {
+            let (count, card_width) = columns(width, CARD_MIN, CARD_GAP);
+            let count = count.max(1).min(shown);
+            let cell = vec2(card_width, card_width + CARD_TEXT);
+            grid(ui, shown, count, cell, vec2(CARD_GAP, 14.0), |ui, index, rect| {
+                card(ui, cx, items, index, rect, Id::new(("home-shelf", title, index)))
+            });
+        }
+        Layout::Compact => {
+            let (count, cell_width) = columns(width, COMPACT_MIN, 12.0);
+            let count = count.max(1).min(shown);
+            grid(ui, shown, count, vec2(cell_width, 64.0), vec2(12.0, 2.0), |ui, index, rect| {
+                compact(ui, cx, items, index, rect, Id::new(("home-compact", title, index)))
+            });
+        }
+        Layout::Tracks | Layout::Top => {
+            for index in 0..shown {
+                track_row(ui, cx, items, index, None, None);
+            }
+        }
+    }
+    ui.add_space(10.0);
+}
+
+fn home_downloads(ui: &mut Ui) {
+    let width = ui.available_width();
+    let (slot, _) = ui.allocate_exact_size(vec2(width, 104.0), Sense::hover());
+    ui.painter()
+        .rect_filled(slot, expressive::RADIUS_XL, theme::raised().lerp_to_gamma(theme::panel(), 0.45));
+    let badge = Rect::from_center_size(pos2(slot.left() + 54.0, slot.center().y), Vec2::splat(58.0));
+    ui.painter()
+        .add(Glyph::Puffy.shape(badge, theme::secondary_container(), Stroke::NONE));
+    ui.painter().text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        icon::DOWNLOAD_SIMPLE,
+        solid(26.0),
+        theme::on_secondary_container(),
+    );
+    label(
+        ui,
+        pos2(slot.left() + 96.0, slot.top() + 34.0),
+        Align2::LEFT_CENTER,
+        "Downloads",
+        bold(expressive::typography::TITLE_LARGE),
+        theme::text(),
+        (width - 120.0).max(80.0),
+    );
+    label(
+        ui,
+        pos2(slot.left() + 96.0, slot.top() + 60.0),
+        Align2::LEFT_CENTER,
+        "Offline playback is not available yet.",
+        sans(13.0),
+        theme::muted(),
+        (width - 120.0).max(80.0),
+    );
+    label(
+        ui,
+        pos2(slot.left() + 96.0, slot.top() + 80.0),
+        Align2::LEFT_CENTER,
+        "This space is ready for songs you own.",
+        sans(12.5),
+        theme::faint(),
+        (width - 120.0).max(80.0),
+    );
+}
+
+fn home_view(app: &App, ui: &mut Ui, cx: &mut Cx, stage: Color32, waves: Waves) {
+    ui.add_space(4.0);
+    home_featured(app, ui, cx, stage, waves);
+    ui.add_space(18.0);
+    let recent = recent_items(&app.saved.recent, "");
+    home_shelf(ui, cx, "Recently played", &recent, Layout::Cards, 8, Some(Route::Recent));
+    ui.add_space(4.0);
+    home_downloads(ui);
+    ui.add_space(18.0);
+    let liked = liked_items(&app.saved.liked, "", app.local_sort);
+    home_shelf(ui, cx, "Favourite songs", &liked, Layout::Cards, 8, Some(Route::Liked));
+    if !app.saved.pinned.is_empty() {
+        home_shelf(ui, cx, "Your playlists", &app.saved.pinned, Layout::Cards, 8, None);
+    }
+    ui.add_space(24.0);
+}
+
+fn lyrics_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32) {
+    let area = ui.max_rect();
+    let glow = theme::panel().lerp_to_gamma(stage, 0.5);
+    wash(
+        ui.painter(),
+        Rect::from_min_size(area.min, vec2(area.width(), AMBIENT_HEIGHT.min(area.height()))),
+        glow,
+        theme::panel(),
+    );
+    ui.painter()
+        .vline(area.left() + 0.5, area.y_range(), Stroke::new(1.0_f32, veil(0.06)));
+    let close = Rect::from_center_size(pos2(area.right() - 32.0, area.top() + 26.0), Vec2::splat(30.0));
+    if icon_button(
+        ui,
+        close,
+        Id::new("lyrics-close"),
+        icon::X,
+        glyph(14.0),
+        theme::muted(),
+        "Close lyrics",
+    )
+    .clicked()
+    {
+        out.push(Action::ShowLyrics(false));
+    }
+    Frame::new()
+        .inner_margin(Margin {
+            left: 20,
+            right: 20,
+            top: 44,
+            bottom: 20,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            eyebrow(ui, "Lyrics", 0.0);
+            egui::ScrollArea::vertical()
+                .id_salt("home-lyrics")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    lyrics_view(app, ui, out, stage);
+                });
+        });
 }
 
 fn section(ui: &mut Ui, title: &str, height: f32, body: impl FnOnce(&mut Ui)) -> Rect {
@@ -2596,9 +3489,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
     let recording = app.recording == Some(command);
     let taken = app.hotkey_taken.contains(&command);
     let hover = if enabled && !portal { hover_of(ui, &response) } else { 0.0 };
-    let lit = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("recording"), recording, HOVER_TIME);
+    let lit = animated_bool(ui.ctx(), response.id.with("recording"), recording, HOVER_TIME);
     ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.06 * hover.max(lit)));
     let middle = rect.center().y;
     let symbol = match command {
@@ -2636,9 +3527,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         (false, true) => "In use by another app",
         (false, false) => "",
     };
-    let shown = ui
-        .ctx()
-        .animate_bool_with_time(response.id.with("note"), !note.is_empty(), HOVER_TIME);
+    let shown = animated_bool(ui.ctx(), response.id.with("note"), !note.is_empty(), HOVER_TIME);
     let (left, width) = (rect.left() + 46.0, caps_left - rect.left() - 58.0);
     let name = pos2(left, middle - 9.0 * shown);
     label(ui, name, Align2::LEFT_CENTER, command.name(), medium(13.5), theme::text(), width);
@@ -2652,16 +3541,34 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         if response.clicked() {
             out.push(Action::Record((!recording).then_some(command)));
         }
+    } else if note.is_empty() {
+        let at = pos2(rect.left() + 46.0, middle + 11.0);
+        label(
+            ui,
+            at,
+            Align2::LEFT_CENTER,
+            "Requires Global hotkeys to be enabled.",
+            sans(12.0),
+            theme::muted(),
+            width,
+        );
     }
 }
 
 fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
-    let open = ui.ctx().animate_bool_with_time(Id::new("discord-open"), app.saved.discord, 0.16);
+    let open = animated_bool(ui.ctx(), Id::new("discord-open"), app.saved.discord, 0.16);
     let extra = STATUS_ROW + 4.0 * SETTING_ROW;
     let height = 2.0 * CARD_PAD + SETTING_ROW + extra * open;
     section(ui, "Discord", height, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
-        if switch_row(ui, size, icon::DISCORD_LOGO, "Show on Discord", app.saved.discord) {
+        if switch_row(
+            ui,
+            size,
+            icon::DISCORD_LOGO,
+            "Show on Discord",
+            Some("Display your current song on Discord Rich Presence."),
+            app.saved.discord,
+        ) {
             out.push(Action::ShowOnDiscord(!app.saved.discord));
         }
         if open == 0.0 {
@@ -2685,7 +3592,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ] {
             let chosen = app.saved.discord_headline == headline;
             let symbol = if chosen { icon::CHECK } else { "" };
-            let row = wide_row(ui, size, symbol, glyph(15.0), theme::accent(), text);
+            let row = wide_row(ui, size, symbol, glyph(15.0), theme::accent(), text, None);
             row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, text));
             if row.clicked() {
                 out.push(Action::DiscordHeadline(headline));
@@ -2740,10 +3647,17 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let height = 2.0 * CARD_PAD + SETTING_ROW + hotkeys::listed().len() as f32 * HOTKEY_ROW;
     let card = section(ui, "Global hotkeys", height, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
-        if switch_row(ui, size, icon::KEYBOARD, "Enable global hotkeys", app.saved.hotkeys) {
+        if switch_row(
+            ui,
+            size,
+            icon::KEYBOARD,
+            "Enable global hotkeys",
+            Some("Control playback with keyboard shortcuts even when Materialfast is not focused."),
+            app.saved.hotkeys,
+        ) {
             out.push(Action::GlobalHotkeys(!app.saved.hotkeys));
         }
-        let on = ui.ctx().animate_bool_with_time(Id::new("hotkeys-on"), app.saved.hotkeys, 0.16);
+        let on = animated_bool(ui.ctx(), Id::new("hotkeys-on"), app.saved.hotkeys, 0.16);
         ui.multiply_opacity(egui::lerp(0.4..=1.0, on));
         for command in hotkeys::listed() {
             hotkey_row(ui, app, command, app.saved.hotkeys, out);
@@ -2768,35 +3682,57 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     section(ui, "Window", 2.0 * CARD_PAD + SETTING_ROW, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
-        if switch_row(ui, size, icon::APP_WINDOW, "Minimize to tray on close", app.saved.hide_on_close) {
+        if switch_row(
+            ui,
+            size,
+            icon::APP_WINDOW,
+            "Minimize to tray on close",
+            Some("Keep Materialfast running in the system tray when you close the window."),
+            app.saved.hide_on_close,
+        ) {
             out.push(Action::HideOnClose(!app.saved.hide_on_close));
         }
     });
 }
 
-fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, enabled: bool) -> Option<f32> {
+fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, enabled: bool, description: Option<&str>) -> Option<f32> {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let middle = rect.center().y;
+    let title_y = if description.is_some() {
+        rect.center().y - 8.0
+    } else {
+        rect.center().y
+    };
     ui.painter().text(
-        pos2(rect.left() + 22.0, middle),
+        pos2(rect.left() + 22.0, title_y),
         Align2::CENTER_CENTER,
         symbol,
         glyph(17.0),
         theme::muted(),
     );
-    let track = Rect::from_center_size(pos2(rect.right() - 27.0 - SLIDER_WIDTH / 2.0, middle), vec2(SLIDER_WIDTH, 4.0));
+    let track = Rect::from_center_size(pos2(rect.right() - 27.0 - SLIDER_WIDTH / 2.0, title_y), vec2(SLIDER_WIDTH, 4.0));
     let name_width = track.left() - rect.left() - 100.0;
     label(
         ui,
-        pos2(rect.left() + 46.0, middle),
+        pos2(rect.left() + 46.0, title_y),
         Align2::LEFT_CENTER,
         text,
         medium(13.5),
         theme::text(),
         name_width,
     );
+    if let Some(description) = description {
+        label(
+            ui,
+            pos2(rect.left() + 46.0, rect.center().y + 11.0),
+            Align2::LEFT_CENTER,
+            description,
+            sans(11.5),
+            theme::faint(),
+            name_width,
+        );
+    }
     let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
-    let reach = pos2(track.left() + track.width() * fraction, middle);
+    let reach = pos2(track.left() + track.width() * fraction, title_y);
     ui.painter().rect_filled(track, 2.0, veil(0.16));
     ui.painter()
         .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme::accent());
@@ -2804,7 +3740,7 @@ fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, ena
     let percent = format!("{}%", (value * 100.0).round());
     label(
         ui,
-        pos2(track.left() - 14.0, middle),
+        pos2(track.left() - 14.0, title_y),
         Align2::RIGHT_CENTER,
         &percent,
         sans(12.5),
@@ -2822,9 +3758,7 @@ fn slider_row(ui: &mut Ui, size: Vec2, symbol: &str, text: &str, value: f32, ena
 }
 
 fn overlay_unavailable() -> Option<&'static str> {
-    let forced_x11 = std::env::var("WINIT_UNIX_BACKEND").is_ok_and(|backend| backend == "x11");
-    let on_wayland = cfg!(all(unix, not(target_os = "macos"))) && std::env::var_os("WAYLAND_DISPLAY").is_some() && !forced_x11;
-    (on_wayland && !hotkeys::layer_overlay())
+    (hotkeys::wayland_session() && !hotkeys::layer_overlay())
         .then_some("This desktop does not let apps stay on top of other windows on Wayland, so the overlay is not available here")
 }
 
@@ -2836,10 +3770,17 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let height = 2.0 * CARD_PAD + 4.0 * SETTING_ROW;
     let card = section(ui, "Overlay", height, |ui| {
         let size = vec2(ui.available_width(), SETTING_ROW);
-        if switch_row(ui, size, icon::PICTURE_IN_PICTURE, "Enable overlay", app.saved.overlay) {
+        if switch_row(
+            ui,
+            size,
+            icon::PICTURE_IN_PICTURE,
+            "Enable overlay",
+            Some("Show a small floating player on top of other windows."),
+            app.saved.overlay,
+        ) {
             out.push(Action::OverlayEnabled(!app.saved.overlay));
         }
-        let on = ui.ctx().animate_bool_with_time(Id::new("overlay-on"), app.saved.overlay, 0.16);
+        let on = animated_bool(ui.ctx(), Id::new("overlay-on"), app.saved.overlay, 0.16);
         ui.multiply_opacity(egui::lerp(0.4..=1.0, on));
         if let Some(opacity) = slider_row(
             ui,
@@ -2848,13 +3789,28 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Opacity",
             usable_opacity(app.saved.overlay_opacity),
             app.saved.overlay,
+            Some("Adjust the transparency of the floating player. Requires Floating player to be enabled."),
         ) {
             out.push(Action::OverlayOpacity(opacity));
         }
-        if switch_row(ui, size, icon::PLAY_CIRCLE, "Show playback controls", app.saved.overlay_controls) {
+        if switch_row(
+            ui,
+            size,
+            icon::PLAY_CIRCLE,
+            "Show playback controls",
+            Some("Display play, previous, and next buttons on the overlay."),
+            app.saved.overlay_controls,
+        ) {
             out.push(Action::OverlayControls(!app.saved.overlay_controls));
         }
-        if switch_row(ui, size, icon::LIST_BULLETS, "Show next up", app.saved.overlay_next_up) {
+        if switch_row(
+            ui,
+            size,
+            icon::LIST_BULLETS,
+            "Show next up",
+            Some("Show the next song in the queue on the overlay."),
+            app.saved.overlay_next_up,
+        ) {
             out.push(Action::OverlayNextUp(!app.saved.overlay_next_up));
         }
     });
@@ -2868,7 +3824,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 }
 
 fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
-    section(ui, "Appearance", SETTING_ROW + 24.0, |ui| {
+    section(ui, "Appearance", 2.0 * CARD_PAD + APPEARANCE_ROWS as f32 * SETTING_ROW, |ui| {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
         let hover = hover_of(ui, &response);
         ui.painter()
@@ -2906,7 +3862,224 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         if response.clicked() {
             out.push(Action::CycleCoverShape);
         }
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
+        let hover = hover_of(ui, &response);
+        ui.painter()
+            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
+        let middle = rect.center().y;
+        ui.painter().text(
+            pos2(rect.left() + 22.0, middle),
+            Align2::CENTER_CENTER,
+            icon::EQUALIZER,
+            glyph(19.0),
+            theme::primary(),
+        );
+        label(
+            ui,
+            pos2(rect.left() + 50.0, middle),
+            Align2::LEFT_CENTER,
+            "Visualizer position",
+            medium(expressive::typography::BODY_LARGE),
+            theme::text(),
+            220.0,
+        );
+        label(
+            ui,
+            pos2(rect.right() - 22.0, middle),
+            Align2::RIGHT_CENTER,
+            spectrum_position_name(app.saved.spectrum_position),
+            medium(expressive::typography::BODY_MEDIUM),
+            theme::on_primary_container(),
+            120.0,
+        );
+        describe(&response, "Visualizer position");
+        if response.clicked() {
+            out.push(Action::SpectrumPosition(app.saved.spectrum_position.next()));
+        }
+        if toggle_row(
+            ui,
+            icon::PALETTE,
+            "Dynamic Material You",
+            Some("Derive interface colors from your wallpaper or album art."),
+            app.saved.dynamic_colors,
+            true,
+        ) {
+            out.push(Action::DynamicColors(!app.saved.dynamic_colors));
+        }
+        if toggle_row(
+            ui,
+            icon::WAVEFORM,
+            "Spectrum visualizer",
+            Some("Show an animated audio spectrum while playing."),
+            app.saved.spectrum_visible,
+            true,
+        ) {
+            out.push(Action::SpectrumVisible(!app.saved.spectrum_visible));
+        }
+        if toggle_row(
+            ui,
+            icon::VINYL_RECORD,
+            "Vinyl record",
+            Some("Draw a spinning vinyl disc behind the album art."),
+            app.saved.vinyl_visible,
+            true,
+        ) {
+            out.push(Action::VinylVisible(!app.saved.vinyl_visible));
+        }
+        if toggle_row(
+            ui,
+            icon::ARROWS_CLOCKWISE,
+            "Vinyl rotation",
+            Some("Rotate the vinyl disc while playing. Requires Vinyl record to be enabled."),
+            app.saved.vinyl_rotation,
+            app.saved.vinyl_visible,
+        ) {
+            out.push(Action::VinylRotation(!app.saved.vinyl_rotation));
+        }
+        if toggle_row(
+            ui,
+            icon::IMAGE_SQUARE,
+            "Album artwork",
+            Some("Show album covers in the player and queue."),
+            app.saved.album_artwork,
+            true,
+        ) {
+            out.push(Action::AlbumArtwork(!app.saved.album_artwork));
+        }
+        if toggle_row(
+            ui,
+            icon::PICTURE_IN_PICTURE,
+            "Cover in floating player",
+            Some("Shows the cover thumbnail in the floating player."),
+            app.saved.overlay_cover,
+            true,
+        ) {
+            out.push(Action::OverlayCover(!app.saved.overlay_cover));
+        }
+        if toggle_row(
+            ui,
+            icon::SUBTITLES,
+            "Minilyrics",
+            Some("Shows the current lyric line on the expanded player."),
+            app.saved.mini_lyrics,
+            true,
+        ) {
+            out.push(Action::MiniLyrics(!app.saved.mini_lyrics));
+        }
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
+        let hover = hover_of(ui, &response);
+        let enabled = app.saved.mini_lyrics;
+        let fade = if enabled { 1.0 } else { 0.45 };
+        ui.painter()
+            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover * fade));
+        let middle = rect.center().y;
+        ui.painter().text(
+            pos2(rect.left() + 22.0, middle),
+            Align2::CENTER_CENTER,
+            icon::TEXT_AA,
+            glyph(19.0),
+            theme::primary().gamma_multiply(fade),
+        );
+        label(
+            ui,
+            pos2(rect.left() + 50.0, middle),
+            Align2::LEFT_CENTER,
+            "Minilyrics position",
+            medium(expressive::typography::BODY_LARGE),
+            theme::text().gamma_multiply(fade),
+            220.0,
+        );
+        label(
+            ui,
+            pos2(rect.right() - 22.0, middle),
+            Align2::RIGHT_CENTER,
+            mini_lyrics_position_name(app.saved.mini_lyrics_position),
+            medium(expressive::typography::BODY_MEDIUM),
+            theme::on_primary_container().gamma_multiply(fade),
+            120.0,
+        );
+        if !enabled {
+            label(
+                ui,
+                pos2(rect.left() + 50.0, middle + 12.0),
+                Align2::LEFT_CENTER,
+                "Requires Minilyrics to be enabled.",
+                sans(12.0),
+                theme::muted().gamma_multiply(fade),
+                220.0,
+            );
+        }
+        describe(&response, "Minilyrics position");
+        if enabled && response.clicked() {
+            out.push(Action::MiniLyricsPosition(app.saved.mini_lyrics_position.next()));
+        }
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
+        let hover = hover_of(ui, &response);
+        ui.painter()
+            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
+        let middle = rect.center().y;
+        ui.painter().text(
+            pos2(rect.left() + 22.0, middle),
+            Align2::CENTER_CENTER,
+            icon::SCALES,
+            glyph(19.0),
+            theme::primary(),
+        );
+        label(
+            ui,
+            pos2(rect.left() + 50.0, middle),
+            Align2::LEFT_CENTER,
+            "UI Scale",
+            medium(expressive::typography::BODY_LARGE),
+            theme::text(),
+            220.0,
+        );
+        label(
+            ui,
+            pos2(rect.right() - 22.0, middle),
+            Align2::RIGHT_CENTER,
+            ui_scale_name(app.saved.ui_scale),
+            medium(expressive::typography::BODY_MEDIUM),
+            theme::on_primary_container(),
+            120.0,
+        );
+        label(
+            ui,
+            pos2(rect.left() + 50.0, middle + 12.0),
+            Align2::LEFT_CENTER,
+            "Additional zoom on top of system scaling.",
+            sans(12.0),
+            theme::muted(),
+            220.0,
+        );
+        describe(&response, "UI Scale");
+        if response.clicked() {
+            out.push(Action::UiScale(app.saved.ui_scale.next()));
+        }
     });
+}
+
+fn spectrum_position_name(position: SpectrumPosition) -> &'static str {
+    match position {
+        SpectrumPosition::Top => "Top",
+        SpectrumPosition::Bottom => "Bottom",
+    }
+}
+
+fn mini_lyrics_position_name(position: crate::app::MiniLyricsPosition) -> &'static str {
+    match position {
+        crate::app::MiniLyricsPosition::Stage => "Stage",
+        crate::app::MiniLyricsPosition::Queue => "Queue",
+    }
+}
+
+fn ui_scale_name(scale: crate::app::UiScale) -> &'static str {
+    match scale {
+        crate::app::UiScale::Auto => "Auto",
+        crate::app::UiScale::S125 => "125%",
+        crate::app::UiScale::S150 => "150%",
+        crate::app::UiScale::S200 => "200%",
+    }
 }
 
 fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
@@ -2932,9 +4105,9 @@ fn nav_item(ui: &mut Ui, symbol: &str, text: &str, active: bool, trailing: &str)
     let rect = slot.shrink2(vec2(12.0, 1.0));
     let hover = hover_of(ui, &response);
     let chosen = if active { 1.0 } else { 0.0 };
-    let selected = expressive::spring(ui.ctx(), response.id.with("nav-shape"), chosen, expressive::FAST_SPATIAL);
+    let selected = expressive::spring(ui.ctx(), response.id.with("nav-shape"), chosen, expressive::EMPHASIZED_SPATIAL);
     let indicator = rect.shrink2(vec2(0.0, 3.0));
-    let fill = theme::primary_container().lerp_to_gamma(theme::secondary_container(), 1.0 - selected + hover * 0.2);
+    let fill = theme::primary_container().lerp_to_gamma(theme::surface_high(), 1.0 - selected + hover * 0.2);
     ui.painter()
         .rect_filled(indicator, nav_indicator_radius(indicator.height(), selected), fill);
     let tone = if active {
@@ -3014,6 +4187,9 @@ fn sidebar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
             out.push(Action::Go(route));
         }
     }
+    if nav_item(ui, icon::MAGNIFYING_GLASS, "Search", matches!(app.route(), Route::Search(_)), "").clicked() {
+        out.push(Action::FocusSearch);
+    }
     ui.add_space(18.0);
     eyebrow(ui, "Library", 26.0);
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - ACCOUNT_HEIGHT), area.max);
@@ -3022,65 +4198,79 @@ fn sidebar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let offer = Rect::from_min_max(pos2(area.left(), foot.top() - lift), foot.right_top());
     update_offer(app, ui, offer, out);
     let pinned = &app.saved.pinned;
-    let own = app
+    let own: Vec<&Item> = app
         .library
         .iter()
-        .filter(|item| !pinned.iter().any(|saved| saved.browse_id == item.browse_id));
-    let entries: Vec<&Item> = pinned.iter().chain(own).collect();
-    if entries.is_empty() {
-        Frame::new().inner_margin(Margin::symmetric(26, 4)).show(ui, |ui| {
-            paragraph(
-                ui,
-                "Save an album, playlist or artist and it stays here.",
-                sans(13.0),
-                theme::faint(),
-                3,
-            );
-        });
-        return;
-    }
+        .filter(|item| !pinned.iter().any(|saved| saved.browse_id == item.browse_id))
+        .collect();
     let height = (offer.top() - ui.cursor().top()).max(0.0);
     egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
-        for item in entries {
-            let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-            let rect = slot.shrink2(vec2(12.0, 1.0));
-            let active = matches!(app.route(), Route::Browse(id) if *id == item.browse_id);
-            let hover = hover_of(ui, &response);
-            let fill = if active {
-                theme::secondary_container()
-            } else {
-                translucent(theme::surface_variant(), 0.35 * hover)
-            };
-            ui.painter().rect_filled(rect, ROW_RADIUS, fill);
-            let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
-            cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
-            let (left, width) = (art.right() + 12.0, rect.right() - art.right() - 22.0);
-            let kind = if item.is_artist { "Artist" } else { item.subtitle.as_str() };
-            label(
-                ui,
-                pos2(left, rect.center().y - 9.0),
-                Align2::LEFT_CENTER,
-                &item.title,
-                medium(13.5),
-                theme::text(),
-                width,
-            );
-            label(
-                ui,
-                pos2(left, rect.center().y + 9.0),
-                Align2::LEFT_CENTER,
-                kind,
-                sans(12.5),
-                theme::muted(),
-                width,
-            );
-            describe(&response, &item.title);
-            if response.clicked() {
-                out.push(Action::Go(Route::Browse(item.browse_id.clone())));
+        if pinned.is_empty() && own.is_empty() {
+            Frame::new().inner_margin(Margin::symmetric(26, 4)).show(ui, |ui| {
+                paragraph(
+                    ui,
+                    "Save an album, playlist or artist and it stays here.",
+                    sans(13.0),
+                    theme::faint(),
+                    3,
+                );
+            });
+            return;
+        }
+        if !pinned.is_empty() {
+            eyebrow(ui, "Pinned playlists", 26.0);
+            for item in pinned {
+                sidebar_library_item(app, ui, item, out);
+            }
+            ui.add_space(6.0);
+        }
+        if !own.is_empty() {
+            eyebrow(ui, "Library", 26.0);
+            for item in own {
+                sidebar_library_item(app, ui, item, out);
             }
         }
         ui.add_space(12.0);
     });
+}
+
+fn sidebar_library_item(app: &App, ui: &mut Ui, item: &Item, out: &mut Vec<Action>) {
+    let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let rect = slot.shrink2(vec2(12.0, 1.0));
+    let active = matches!(app.route(), Route::Browse(id) if *id == item.browse_id);
+    let hover = hover_of(ui, &response);
+    let fill = if active {
+        theme::secondary_container()
+    } else {
+        theme::translucent(theme::glass(), 0.35 * hover)
+    };
+    ui.painter().rect_filled(rect, ROW_RADIUS, fill);
+    let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
+    cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
+    let (left, width) = (art.right() + 12.0, rect.right() - art.right() - 22.0);
+    let kind = if item.is_artist { "Artist" } else { item.subtitle.as_str() };
+    label(
+        ui,
+        pos2(left, rect.center().y - 9.0),
+        Align2::LEFT_CENTER,
+        &item.title,
+        medium(13.5),
+        theme::text(),
+        width,
+    );
+    label(
+        ui,
+        pos2(left, rect.center().y + 9.0),
+        Align2::LEFT_CENTER,
+        kind,
+        sans(12.5),
+        theme::muted(),
+        width,
+    );
+    describe(&response, &item.title);
+    if response.clicked() {
+        out.push(Action::Go(Route::Browse(item.browse_id.clone())));
+    }
 }
 
 fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
@@ -3490,7 +4680,7 @@ fn queue_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
             app.saved.covers.of(item),
             art,
             app.saved.cover_shape,
-            Id::new("playing-cover"),
+            Id::new(("playing-cover", "queue-header")),
         );
         let lift = hover_of(ui, &cover);
         ui.painter().rect_filled(art, ART_RADIUS, shade(0.4 * lift));
@@ -3511,6 +4701,12 @@ fn queue_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
         let below = pos2(left, top + title.size().y + 12.0);
         ui.painter().galley(pos2(left, top), title, theme::text());
         byline(ui, out, item, Id::new("queue-artist"), below, sans(13.0), head.right() - left);
+        if app.expanded && app.saved.mini_lyrics && app.saved.mini_lyrics_position == MiniLyricsPosition::Queue {
+            let lyric_top = head.bottom() + 14.0;
+            let lyric_area = Rect::from_min_max(pos2(head.left() + 8.0, lyric_top), pos2(head.right(), lyric_top + 44.0));
+            stage_lyric_excerpt(app, ui, lyric_area, false);
+            ui.add_space(58.0);
+        }
     });
     ui.add_space(14.0);
     let filter = Frame::new()
@@ -3586,7 +4782,7 @@ fn queue_toolbar(ui: &mut Ui, count: usize, tint: Color32) -> String {
             },
         )
         .inner;
-    let focus = ui.ctx().animate_bool_with_time(key.with("focus"), response.has_focus(), 0.12);
+    let focus = animated_bool(ui.ctx(), key.with("focus"), response.has_focus(), 0.12);
     let stroke = Stroke::new(1.0 + focus, theme::outline().lerp_to_gamma(theme::primary(), focus));
     ui.painter().set(
         background,
@@ -3634,7 +4830,7 @@ fn tab(ui: &Ui, at: Pos2, text: &str, active: bool) -> Response {
         if active {
             theme::secondary_container()
         } else {
-            translucent(theme::surface_variant(), hover)
+            theme::translucent(theme::glass(), hover)
         },
     );
     let ink = if active {
@@ -3646,6 +4842,13 @@ fn tab(ui: &Ui, at: Pos2, text: &str, active: bool) -> Response {
         .galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
     describe(&response, text);
     response
+}
+
+fn lyric_index(lyrics: &Lyrics, position: u64) -> Option<usize> {
+    lyrics
+        .synced
+        .then(|| lyrics.lines.iter().rposition(|(start, _)| *start <= position))
+        .flatten()
 }
 
 fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>, tint: Color32) {
@@ -3665,8 +4868,14 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>, tint: Color32) {
             return;
         }
         Some(Words::Loading) | None => {
-            let pulse = veil(0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32);
-            ui.ctx().request_repaint_after(Duration::from_millis(60));
+            let pulse = if motion::reduced() {
+                veil(0.06)
+            } else {
+                veil(0.05 + 0.025 * (ui.input(|input| input.time) * 3.2).sin() as f32)
+            };
+            if !motion::reduced() {
+                ui.ctx().request_repaint_after(Duration::from_millis(60));
+            }
             for share in [0.7, 0.9, 0.55, 0.8, 0.65, 0.4] {
                 let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
                 let bar = Rect::from_min_size(row.min + vec2(0.0, 10.0), vec2(row.width() * share, 20.0));
@@ -3676,16 +4885,15 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>, tint: Color32) {
         }
     };
     let position = app.player.position_ms();
-    let sung = lyrics
-        .synced
-        .then(|| lyrics.lines.iter().rposition(|(start, _)| *start <= position))
-        .flatten();
+    let sung = lyric_index(lyrics, position);
     let follow = Id::new("lyrics-follow");
     let moved = ui.data(|data| data.get_temp::<Option<usize>>(follow)) != Some(sung);
     ui.data_mut(|data| data.insert_temp(follow, sung));
     let width = ui.available_width();
     let romanized = app.saved.lyrics_romanized;
-    if lyrics.romanized.iter().any(Option::is_some) && switch_row(ui, vec2(width, 38.0), icon::TRANSLATE, "Show romanization", romanized) {
+    if lyrics.romanized.iter().any(Option::is_some)
+        && switch_row(ui, vec2(width, 38.0), icon::TRANSLATE, "Show romanization", None, romanized)
+    {
         out.push(Action::RomanizeLyrics(!romanized));
     }
     let sense = if lyrics.synced { Sense::click() } else { Sense::hover() };
@@ -3694,13 +4902,13 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>, tint: Color32) {
             ui.add_space(18.0);
             continue;
         }
-        let galley = fit(ui, line, bold(20.0), theme::text(), width, 4);
+        let galley = fit(ui, line, bold(21.0), theme::text(), width, 4);
         let reading = lyrics
             .romanized
             .get(index)
             .and_then(Option::as_deref)
             .filter(|_| romanized)
-            .map(|reading| fit(ui, reading, sans(15.0), theme::text(), width, 3));
+            .map(|reading| fit(ui, reading, sans(15.0), theme::muted(), width, 3));
         let reading_height = reading.as_ref().map_or(0.0, |reading| reading.size().y + 2.0);
         let line_height = galley.size().y;
         let (rect, response) = ui.allocate_exact_size(vec2(width, line_height + reading_height + 14.0), sense);
@@ -3711,23 +4919,24 @@ fn lyrics_view(app: &App, ui: &mut Ui, out: &mut Vec<Action>, tint: Color32) {
         if !ui.is_rect_visible(rect) {
             continue;
         }
-        let lit = ui
-            .ctx()
-            .animate_bool_with_time(response.id.with("lit"), current || !lyrics.synced, 0.25);
+        let lit = animated_bool(ui.ctx(), response.id.with("lit"), current || !lyrics.synced, 0.25);
         let hover = hover_of(ui, &response);
         if current {
+            let pill = rect.expand2(vec2(10.0, 3.0));
+            let wash = theme::accent().lerp_to_gamma(tint, 0.18);
+            ui.painter()
+                .rect_filled(pill, expressive::RADIUS_MD, translucent(wash, 0.2 * lit.max(0.6 * hover)));
             ui.painter().rect_filled(
-                rect.expand2(vec2(8.0, 2.0)),
-                expressive::RADIUS_MD,
-                translucent(tint, 0.1 * lit.max(0.5 * hover)),
+                Rect::from_min_size(pos2(pill.left() + 2.0, pill.top()), vec2(3.0, pill.height())),
+                2.0,
+                theme::accent(),
             );
         }
-        let ink = theme::text().gamma_multiply(0.34 + 0.66 * lit.max(0.5 * hover));
+        let ink = theme::text().lerp_to_gamma(theme::accent(), if current { 0.28 } else { 0.0 });
         ui.painter().galley_with_override_text_color(rect.min + vec2(0.0, 7.0), galley, ink);
         if let Some(reading) = reading {
-            let tone = ink.gamma_multiply(0.7);
             ui.painter()
-                .galley_with_override_text_color(rect.min + vec2(0.0, 9.0 + line_height), reading, tone);
+                .galley_with_override_text_color(rect.min + vec2(0.0, 9.0 + line_height), reading, theme::muted());
         }
         if lyrics.synced {
             point_at(&response);
@@ -3750,18 +4959,29 @@ struct QueueRowStyle {
     ink: Color32,
     shape: usize,
     current: bool,
+    cover_visible: bool,
+}
+
+fn queue_row_text(cover_visible: bool, slot: Rect, frame: Rect) -> (f32, f32) {
+    if cover_visible {
+        (frame.right() + 12.0, slot.right() - frame.right() - 44.0)
+    } else {
+        (slot.left(), slot.width() - 44.0)
+    }
 }
 
 fn queue_row(ui: &Ui, art: &Art, cover: &str, title: &str, slot: Rect, style: QueueRowStyle) -> (Pos2, f32) {
     ui.painter()
         .rect_filled(slot.expand2(vec2(8.0, 0.0)), ROW_RADIUS, veil(0.06 * style.hover));
     let frame = Rect::from_min_size(pos2(slot.left(), slot.center().y - 20.0), Vec2::splat(40.0));
-    if style.current {
-        morph_cover(ui, art, cover, frame, style.shape, Id::new("playing-cover"));
-    } else {
-        self::cover(ui, art, cover, frame, style.shape, false);
+    let (left, width) = queue_row_text(style.cover_visible, slot, frame);
+    if style.cover_visible {
+        if style.current {
+            morph_cover(ui, art, cover, frame, style.shape, Id::new(("playing-cover", "queue-current")));
+        } else {
+            self::cover(ui, art, cover, frame, style.shape, false);
+        }
     }
-    let (left, width) = (frame.right() + 12.0, slot.right() - frame.right() - 44.0);
     label(
         ui,
         pos2(left, slot.center().y - 9.0),
@@ -3841,7 +5061,11 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>, filt
             Some((from, to, _)) if to <= row_at && row_at < from => QUEUE_ROW,
             _ => 0.0,
         };
-        let aside = ui.ctx().animate_value_with_time(response.id.with("aside"), aside, glide);
+        let aside = if motion::reduced() {
+            aside
+        } else {
+            ui.ctx().animate_value_with_time(response.id.with("aside"), aside, glide)
+        };
         let slot = slot.translate(vec2(0.0, aside));
         if moving.is_some_and(|(from, ..)| from == row_at) || !ui.is_rect_visible(slot) {
             continue;
@@ -3869,6 +5093,7 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>, filt
                 ink,
                 shape: app.saved.cover_shape,
                 current: is_current,
+                cover_visible: true,
             },
         );
         byline(&row, out, item, response.id.with("artist"), below, sans(12.5), width);
@@ -3927,6 +5152,7 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>, filt
             ink: theme::text(),
             shape: app.saved.cover_shape,
             current: false,
+            cover_visible: true,
         },
     );
     label(
@@ -3939,6 +5165,120 @@ fn queue_rows(app: &App, ui: &mut Ui, heading: bool, out: &mut Vec<Action>, filt
         width,
     );
     true
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StageGeometry {
+    record: Rect,
+    art: Rect,
+    below: f32,
+}
+
+fn stage_fit(stage: Rect) -> f32 {
+    (stage.width() - 96.0).min(stage.height() - 230.0)
+}
+
+fn stage_art_side(stage: Rect, vinyl_visible: bool, album_artwork: bool) -> f32 {
+    if !vinyl_visible && !album_artwork {
+        return 0.0;
+    }
+    let fit = stage_fit(stage);
+    if vinyl_visible {
+        let wanted = (fit * VINYL_RING_RATIO).clamp(0.0, VINYL_RING_MAX);
+        (fit - 2.0 * wanted).clamp(120.0, STAGE_ART)
+    } else {
+        fit.clamp(120.0, STAGE_ART)
+    }
+}
+
+fn stage_halo(art: Rect, stage: Rect) -> Rect {
+    Rect::from_min_max(
+        (art.min - vec2(STAGE_HALO_X, STAGE_HALO_Y)).max(stage.min),
+        (art.max + vec2(STAGE_HALO_X, STAGE_HALO_Y)).min(stage.max),
+    )
+}
+
+fn stage_lyric_area(stage: Rect, art: Rect) -> Option<(Rect, bool)> {
+    if art.width() <= 0.0 {
+        return None;
+    }
+    let left = art.right() + 32.0;
+    let right = stage.right() - 32.0;
+    if right - left >= 140.0 {
+        let outside = Rect::from_min_max(pos2(left, art.top() + 24.0), pos2(right, art.top() + 112.0));
+        return Some((outside, false));
+    }
+    let width = art.width() - 32.0;
+    if width < 200.0 {
+        return None;
+    }
+    let bottom = art.bottom() - 16.0;
+    let over = Rect::from_min_max(pos2(art.left() + 16.0, bottom - 88.0), pos2(art.right() - 16.0, bottom));
+    Some((over, true))
+}
+
+fn stage_lyric_excerpt(app: &App, ui: &Ui, area: Rect, over_cover: bool) {
+    let position = app.player.position_ms();
+    let Some(Words::Ready(lyrics)) = app.lyrics.as_ref().map(|(_, words)| words) else {
+        return;
+    };
+    let Some(index) = lyric_index(lyrics, position) else {
+        return;
+    };
+    let Some((_, text)) = lyrics.lines.get(index) else {
+        return;
+    };
+    if text.is_empty() {
+        return;
+    }
+    if over_cover {
+        ui.painter()
+            .rect_filled(area.expand2(vec2(10.0, 6.0)), expressive::RADIUS_MD, shade(0.62));
+    }
+    let galley = fit(ui, text, bold(expressive::typography::TITLE_LARGE), theme::text(), area.width(), 2);
+    ui.painter().galley(area.min, galley, theme::text());
+    ui.painter().rect_filled(
+        Rect::from_min_size(area.min - vec2(12.0, 4.0), vec2(3.0, area.height())),
+        2.0,
+        theme::accent(),
+    );
+}
+
+fn stage_geometry(stage: Rect, title_height: f32, artist_height: f32, vinyl_visible: bool, album_artwork: bool) -> StageGeometry {
+    let art_side = stage_art_side(stage, vinyl_visible, album_artwork);
+    if art_side <= 0.0 {
+        let block = title_height + 8.0 + artist_height;
+        let top = (stage.center().y - block / 2.0).max(stage.top() + 56.0);
+        return StageGeometry {
+            record: Rect::NOTHING,
+            art: Rect::NOTHING,
+            below: top,
+        };
+    }
+    let fit = stage_fit(stage);
+    let record_side = if vinyl_visible {
+        let ring = ((fit - art_side) * 0.5).clamp(0.0, VINYL_RING_MAX);
+        art_side + 2.0 * ring
+    } else {
+        0.0
+    };
+    let block = art_side.max(record_side) + 30.0 + title_height + 8.0 + artist_height;
+    let top = (stage.center().y - block / 2.0).max(stage.top() + 56.0);
+    if vinyl_visible {
+        let record = Rect::from_min_size(pos2(stage.center().x - record_side / 2.0, top), Vec2::splat(record_side));
+        StageGeometry {
+            record,
+            art: record.shrink((record_side - art_side) * 0.5),
+            below: record.bottom() + 30.0,
+        }
+    } else {
+        let art = Rect::from_min_size(pos2(stage.center().x - art_side / 2.0, top), Vec2::splat(art_side));
+        StageGeometry {
+            record: Rect::NOTHING,
+            art,
+            below: art.bottom() + 30.0,
+        }
+    }
 }
 
 fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color32, waves: Waves) -> Color32 {
@@ -3955,7 +5295,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color3
     } else {
         Rect::from_min_max(area.min, pos2(area.right() - column - 24.0, area.bottom()))
     };
-    let side = (stage.width() - 96.0).min(stage.height() - 230.0).clamp(120.0, STAGE_ART);
+    let spectrum = spectrum_layout(stage, area, focused, app.saved.spectrum_visible, app.saved.spectrum_position);
     let mut glow = dimmed(stage_tint, STAGE_LUMINANCE);
     match app.art.get(ui.ctx(), cover, 1.0) {
         Some(blur) => {
@@ -3963,8 +5303,10 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color3
             let dark = Color32::from_gray(STAGE_BLUR);
             egui::Image::from_texture((blur.id, fill.size())).tint(dark).paint_at(ui, fill);
             wash(ui.painter(), area, Color32::TRANSPARENT, theme::panel());
-            let scale = |channel: u8| (channel as u16 * STAGE_BLUR as u16 / 255) as u8;
-            glow = Color32::from_rgb(scale(blur.tint.r()), scale(blur.tint.g()), scale(blur.tint.b()));
+            if app.saved.dynamic_colors {
+                let scale = |channel: u8| (channel as u16 * STAGE_BLUR as u16 / 255) as u8;
+                glow = Color32::from_rgb(scale(blur.tint.r()), scale(blur.tint.g()), scale(blur.tint.b()));
+            }
         }
         None => wash(ui.painter(), area, glow, theme::panel()),
     }
@@ -4004,7 +5346,7 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color3
         let mut job = LayoutJob::simple_singleline(text.to_owned(), font, color);
         job.halign = Align::Center;
         job.wrap = TextWrapping {
-            max_width: (stage.width() - 64.0).min(side.max(440.0)),
+            max_width: (stage.width() - 64.0).min(stage_fit(stage).clamp(120.0, STAGE_ART).max(440.0)),
             max_rows: rows,
             break_anywhere: false,
             overflow_character: Some('…'),
@@ -4018,29 +5360,53 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color3
     };
     let title = centered(&item.title, display(size), theme::text(), 2);
     let artist = centered(&item.subtitle, sans(16.0), theme::muted(), 1);
-    let block = side + 30.0 + title.size().y + 8.0 + artist.size().y;
-    let top = (stage.center().y - block / 2.0).max(stage.top() + 56.0);
-    let art = Rect::from_min_size(pos2(stage.center().x - side / 2.0, top), Vec2::splat(side));
-    let shadow = Shadow {
-        offset: [0, 22],
-        blur: 56,
-        spread: 0,
-        color: shade(0.45),
-    };
-    ui.painter().add(shadow.as_shape(art, 18.0));
-    morph_cover(ui, &app.art, cover, art, app.saved.cover_shape, Id::new("playing-cover"));
-    let below = art.bottom() + 30.0;
+    let geometry = stage_geometry(
+        stage,
+        title.size().y,
+        artist.size().y,
+        app.saved.vinyl_visible,
+        app.saved.album_artwork,
+    );
+    if geometry.art.width() > 0.0 {
+        let halo = stage_halo(geometry.art, stage);
+        let strength = waves.stage.clamp(0.0, 1.0) * (0.72 + 0.28 * waves.level.clamp(0.0, 1.0));
+        let painter = ui.painter().with_clip_rect(stage);
+        painter.rect_filled(
+            halo.expand(STAGE_HALO_SPREAD),
+            expressive::RADIUS_XXL,
+            translucent(glow, 0.05 * strength),
+        );
+        painter.rect_filled(halo, expressive::RADIUS_XXL, translucent(glow, 0.12 * strength));
+    }
+    if app.saved.vinyl_visible {
+        let shadow = Shadow {
+            offset: [0, 22],
+            blur: 56,
+            spread: 0,
+            color: shade(0.45),
+        };
+        ui.painter().add(shadow.as_shape(geometry.record, geometry.record.width() * 0.5));
+        let phase = app.vinyl_phase();
+        draw_vinyl(ui.painter(), geometry.record, phase, glow);
+        vinyl_label(ui, &app.art, cover, geometry.art, phase);
+    } else if app.saved.album_artwork {
+        self::cover(ui, &app.art, cover, geometry.art, app.saved.cover_shape, false);
+    }
+    if app.saved.mini_lyrics
+        && app.saved.mini_lyrics_position == MiniLyricsPosition::Stage
+        && !app.saved.lyrics_open
+        && let Some((area, over_cover)) = stage_lyric_area(stage, geometry.art)
+    {
+        stage_lyric_excerpt(app, ui, area, over_cover);
+    }
+    let below = geometry.below;
     let lower = below + title.size().y + 8.0;
     ui.painter().galley(pos2(stage.center().x, below), title, theme::text());
     let origin = pos2(stage.center().x, lower);
     ui.painter().galley(origin, artist.clone(), theme::muted());
     artist_links(ui, out, item, Id::new("stage-artist"), origin, &artist, &item.subtitle);
 
-    if !focused {
-        let card = Rect::from_min_max(
-            pos2(stage.right(), area.top() + 24.0),
-            pos2(area.right() - 24.0, area.bottom() - 12.0),
-        );
+    if let Some(card) = spectrum.card {
         ui.painter().rect_filled(card, 18.0, shade(0.24));
         wash(ui.painter(), card, translucent(glow, 0.1), Color32::TRANSPARENT);
         let lyrics = app.saved.lyrics_open;
@@ -4084,6 +5450,9 @@ fn now_playing(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage_tint: Color3
                     }
                 });
             });
+    }
+    if app.saved.spectrum_visible {
+        spectrum_bars(ui, spectrum.strip, app.spectrum_bands(), stage_tint, app.spectrum_opacity());
     }
     theme::panel().lerp_to_gamma(glow, shown)
 }
@@ -4135,9 +5504,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         bar,
         played: if duration > 0 { position as f32 / duration as f32 } else { 0.0 },
         buffered: if item.is_some() { app.player.buffered() } else { 0.0 },
-        hover: ui
-            .ctx()
-            .animate_bool_with_time(scrubber.id, scrubber.hovered() || scrubber.dragged(), HOVER_TIME),
+        hover: animated_bool(ui.ctx(), scrubber.id, scrubber.hovered() || scrubber.dragged(), HOVER_TIME),
         aim: aimed.map(|fraction| (fraction, (fraction * duration as f32) as u64)),
         tint: if item.is_some() { stage } else { theme::primary() },
         wave: wave_surface(waves.bar, waves.level, waves.phase),
@@ -4153,7 +5520,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
                 app.saved.covers.of(item),
                 art,
                 app.saved.cover_shape,
-                Id::new("playing-cover"),
+                Id::new(("playing-cover", "bar")),
             );
             let left = art.right() + 14.0;
             let width = (bar.center().x - 170.0 - left - 78.0).max(60.0);
@@ -4235,7 +5602,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         ui.ctx(),
         toggle.id.with("fab"),
         if toggle.hovered() { 1.0 } else { 0.0 },
-        expressive::FAST_SPATIAL,
+        expressive::EMPHASIZED_SPATIAL,
     );
     let pressed = if toggle.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     let fab = Rect::from_center_size(center, Vec2::splat(40.0 + 6.0 * lift - 2.0 * pressed));
@@ -4340,9 +5707,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
     let track = Rect::from_min_max(pos2(right - volume_width, mid - 8.0), pos2(right, mid + 8.0));
     let slider = ui.interact(track, Id::new("bar-volume"), Sense::click_and_drag());
     point_at(&slider);
-    let grip = ui
-        .ctx()
-        .animate_bool_with_time(slider.id, slider.hovered() || slider.dragged(), HOVER_TIME);
+    let grip = animated_bool(ui.ctx(), slider.id, slider.hovered() || slider.dragged(), HOVER_TIME);
     if let (true, Some(pointer)) = (
         slider.dragged() || slider.is_pointer_button_down_on(),
         slider.interact_pointer_pos(),
@@ -4641,6 +6006,27 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_colors_off_ignores_every_cover_tint() {
+        let tint = Color32::from_rgb(0x33, 0x66, 0x99);
+        let ctx = egui::Context::default();
+        install(&ctx);
+        assert_eq!(cover_palette_tint(false, Some(tint)), None);
+        assert_eq!(stage_color(false, true, &ctx, Some(tint)), theme::panel());
+        assert_eq!(stage_color(false, false, &ctx, Some(tint)), theme::panel());
+    }
+
+    #[test]
+    fn hiding_overlay_covers_shifts_the_row_text_left() {
+        let slot = Rect::from_min_size(pos2(12.0, 40.0), vec2(300.0, 48.0));
+        let frame = Rect::from_min_size(pos2(slot.left(), slot.center().y - 20.0), Vec2::splat(40.0));
+        let (shown_left, shown_width) = queue_row_text(true, slot, frame);
+        let (hidden_left, hidden_width) = queue_row_text(false, slot, frame);
+        assert!(hidden_left < shown_left);
+        assert!(hidden_width > shown_width);
+        assert_eq!(hidden_left, slot.left());
+    }
+
+    #[test]
     fn a_nav_indicator_uses_the_same_radius_on_both_axes() {
         assert_eq!(nav_indicator_radius(34.0, 1.0), 17.0);
         assert_eq!(nav_indicator_radius(34.0, 0.0), expressive::RADIUS_LG);
@@ -4742,6 +6128,697 @@ mod tests {
                     assert!(!blank, "{name} cannot draw {character:?}");
                 }
             }
+        }
+    }
+
+    fn filled(value: u8) -> [u8; spectrum::BANDS] {
+        [value; spectrum::BANDS]
+    }
+
+    fn enabled_spectrum(bands: [u8; spectrum::BANDS]) -> spectrum::Spectrum {
+        let shared = spectrum::Spectrum::new();
+        shared.set_enabled(true);
+        shared.publish(&bands);
+        shared
+    }
+
+    fn repaint_delays(view: &SpectrumView, playing: bool, renderable: bool) -> Vec<Duration> {
+        let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.predicted_dt = 0.0);
+        let captured = delays.clone();
+        ctx.set_request_repaint_callback(move |info| captured.lock().unwrap().push(info.delay));
+        view.tick(&ctx, playing, renderable);
+        delays.lock().unwrap().clone()
+    }
+
+    fn vinyl_repaint_delays(view: &VinylView, visible: bool) -> Vec<Duration> {
+        let delays = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let ctx = egui::Context::default();
+        ctx.input_mut(|input| input.predicted_dt = 0.0);
+        let captured = delays.clone();
+        ctx.set_request_repaint_callback(move |info| captured.lock().unwrap().push(info.delay));
+        view.tick(&ctx, visible);
+        delays.lock().unwrap().clone()
+    }
+
+    fn stage_of(area: Rect) -> Rect {
+        let column = (area.width() * 0.32).clamp(320.0, 420.0);
+        Rect::from_min_max(area.min, pos2(area.right() - column - 24.0, area.bottom()))
+    }
+
+    fn stage_text(stage: Rect) -> (Rect, Rect, Rect) {
+        let geometry = stage_geometry(stage, 80.0, 20.0, true, true);
+        let cover = geometry.record;
+        let title = Rect::from_min_max(
+            pos2(stage.left() + 32.0, geometry.below),
+            pos2(stage.right() - 32.0, geometry.below + 80.0),
+        );
+        let artist = Rect::from_min_max(
+            pos2(stage.left() + 32.0, title.bottom() + 8.0),
+            pos2(stage.right() - 32.0, title.bottom() + 28.0),
+        );
+        (cover, title, artist)
+    }
+
+    #[test]
+    fn spectrum_repaints_at_sixty_fps_and_slows_down_with_reduced_motion() {
+        assert_eq!(FRAME, Duration::from_millis(16));
+        assert_eq!(SPECTRUM_SAMPLE, Duration::from_millis(250));
+        let shared = spectrum::Spectrum::new();
+        let now = Instant::now();
+        let delay_for = |visible: bool, reduced: bool, playing: bool| {
+            let mut view = SpectrumView::new();
+            view.sync(&shared, visible, reduced, playing, now);
+            repaint_delays(&view, playing, true).first().copied()
+        };
+
+        assert_eq!(delay_for(true, false, true), Some(Duration::from_millis(16)));
+        assert_eq!(delay_for(true, true, true), Some(Duration::from_millis(250)));
+        assert_eq!(delay_for(true, false, false), None);
+        assert_eq!(delay_for(false, false, true), None);
+    }
+
+    #[test]
+    fn hiding_the_spectrum_removes_its_bars_and_its_repaint() {
+        let shared = enabled_spectrum(filled(180));
+        let mut view = SpectrumView::new();
+        let now = Instant::now();
+        view.sync(&shared, true, false, true, now);
+        assert_eq!(repaint_delays(&view, true, true), vec![FRAME]);
+
+        view.sync(&shared, false, false, true, now + Duration::from_millis(100));
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 0.0);
+        assert!(repaint_delays(&view, true, true).is_empty());
+        assert!(!shared.enabled());
+
+        shared.publish(&filled(255));
+        view.sync(&shared, false, false, true, now + Duration::from_millis(500));
+        assert_eq!(view.bands, filled(0));
+    }
+
+    #[test]
+    fn the_spectrum_does_not_repaint_when_the_window_cannot_render() {
+        let shared = enabled_spectrum(filled(120));
+        let mut view = SpectrumView::new();
+        let now = Instant::now();
+        view.sync(&shared, true, false, true, now);
+        assert_eq!(repaint_delays(&view, true, true), vec![FRAME]);
+        assert!(repaint_delays(&view, true, false).is_empty());
+
+        view.sync(&shared, true, true, true, now);
+        assert_eq!(repaint_delays(&view, true, true), vec![SPECTRUM_SAMPLE]);
+        assert!(repaint_delays(&view, true, false).is_empty());
+    }
+
+    #[test]
+    fn the_spectrum_enters_gradually_without_restarting() {
+        let shared = enabled_spectrum(filled(240));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        view.sync(&shared, true, false, true, start);
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 0.0);
+
+        view.sync(&shared, true, false, true, start + Duration::from_millis(70));
+        let first = view.bands[0];
+        let first_opacity = view.opacity();
+        assert!(first > 0 && first < 240);
+        assert!(first_opacity > 0.0 && first_opacity < 1.0);
+
+        view.sync(&shared, true, false, true, start + Duration::from_millis(140));
+        assert!(view.bands[0] > first);
+        assert!(view.opacity() > first_opacity);
+
+        view.sync(&shared, true, false, true, start + SPECTRUM_ENTER);
+        assert_eq!(view.bands, filled(240));
+        assert_eq!(view.opacity(), 1.0);
+    }
+
+    #[test]
+    fn pausing_fades_the_current_spectrum_to_zero_and_then_stops_repainting() {
+        let shared = enabled_spectrum(filled(240));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        view.sync(&shared, true, false, true, start);
+        view.sync(&shared, true, false, true, start + SPECTRUM_ENTER);
+        assert_eq!(view.bands, filled(240));
+
+        let paused = start + SPECTRUM_ENTER;
+        view.sync(&shared, true, false, false, paused);
+        assert_eq!(view.bands, filled(240));
+        assert_eq!(repaint_delays(&view, false, true), vec![FRAME]);
+        shared.publish(&filled(255));
+
+        view.sync(&shared, true, false, false, paused + SPECTRUM_EXIT / 2);
+        assert!(view.bands[0] > 0 && view.bands[0] < 240);
+        assert!(view.opacity() > 0.0 && view.opacity() < 1.0);
+
+        view.sync(&shared, true, false, false, paused + SPECTRUM_EXIT);
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 0.0);
+        assert!(repaint_delays(&view, false, true).is_empty());
+    }
+
+    #[test]
+    fn resuming_uses_the_current_snapshot() {
+        let shared = enabled_spectrum(filled(240));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        view.sync(&shared, true, true, true, start);
+        view.sync(&shared, true, true, false, start + Duration::from_millis(10));
+        assert_eq!(view.bands, filled(0));
+
+        let current = filled(90);
+        shared.publish(&current);
+        let resumed = start + Duration::from_millis(20);
+        view.sync(&shared, true, false, true, resumed);
+        assert_eq!(view.target, current);
+        assert_eq!(view.bands, filled(0));
+        view.sync(&shared, true, false, true, resumed + SPECTRUM_ENTER);
+        assert_eq!(view.bands, current);
+    }
+
+    #[test]
+    fn stop_and_track_changes_never_show_old_spectrum_data() {
+        let shared = enabled_spectrum(filled(200));
+        let mut view = SpectrumView::new();
+        let now = Instant::now();
+        view.sync(&shared, true, true, true, now);
+        assert_eq!(view.bands, filled(200));
+
+        view.sync(&shared, false, true, true, now);
+        assert!(!shared.enabled());
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 0.0);
+        assert!(shared.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+
+        let next = filled(210);
+        shared.publish(&next);
+        view.sync(&shared, true, true, true, now + Duration::from_millis(1));
+        assert_eq!(view.bands, next);
+
+        shared.reset();
+        shared.clear();
+        view.sync(&shared, true, true, true, now + Duration::from_millis(2));
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 1.0);
+        let replacement = filled(250);
+        shared.publish(&replacement);
+        view.sync(&shared, true, true, true, now + SPECTRUM_SAMPLE + Duration::from_millis(2));
+        assert_eq!(view.bands, replacement);
+    }
+
+    #[test]
+    fn reduced_motion_never_interpolates_the_spectrum() {
+        let shared = enabled_spectrum(filled(200));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        view.sync(&shared, true, true, true, start);
+        assert_eq!(view.bands, filled(200));
+        assert_eq!(view.opacity(), 1.0);
+
+        let second = filled(210);
+        shared.publish(&second);
+        let later = start + Duration::from_millis(120);
+        view.sync(&shared, true, true, true, later);
+        assert_eq!(view.bands, filled(200));
+
+        view.sync(&shared, true, true, false, later);
+        assert_eq!(view.bands, filled(0));
+        assert_eq!(view.opacity(), 0.0);
+        assert!(repaint_delays(&view, false, true).is_empty());
+
+        shared.publish(&filled(30));
+        view.sync(&shared, true, true, true, later + Duration::from_millis(1));
+        assert_eq!(view.bands, filled(30));
+        assert_eq!(view.opacity(), 1.0);
+    }
+
+    #[test]
+    fn reducing_motion_samples_the_spectrum_four_times_a_second() {
+        let shared = enabled_spectrum(filled(0));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        let first = filled(200);
+        let second = filled(90);
+        shared.publish(&first);
+        view.sync(&shared, true, true, true, start);
+        assert_eq!(view.bands, first);
+
+        shared.publish(&second);
+        view.sync(&shared, true, true, true, start + Duration::from_millis(120));
+        assert_eq!(view.bands, first);
+        view.sync(&shared, true, true, true, start + Duration::from_millis(250));
+        assert_eq!(view.bands, second);
+    }
+
+    #[test]
+    fn full_motion_samples_the_spectrum_every_frame() {
+        let shared = enabled_spectrum(filled(0));
+        let mut view = SpectrumView::new();
+        let start = Instant::now();
+        let first = filled(200);
+        let second = filled(90);
+        shared.publish(&first);
+        view.sync(&shared, true, false, true, start);
+        shared.publish(&second);
+        view.sync(&shared, true, false, true, start + SPECTRUM_ENTER + Duration::from_millis(1));
+        assert_eq!(view.bands, second);
+    }
+
+    #[test]
+    fn a_missing_snapshot_keeps_the_last_spectrum_frame() {
+        let mut view = SpectrumView::new();
+        let now = Instant::now();
+        let bands = filled(9);
+        view.accept(Some(Snapshot { bands, sequence: 1 }), now);
+        view.accept(None, now + Duration::from_millis(20));
+        assert_eq!(view.bands, bands);
+    }
+
+    #[test]
+    fn spectrum_positions_switch_between_top_and_bottom() {
+        assert_eq!(spectrum_position_name(SpectrumPosition::Top), "Top");
+        assert_eq!(spectrum_position_name(SpectrumPosition::Bottom), "Bottom");
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let stage = stage_of(area);
+        let top = spectrum_layout(stage, area, false, true, SpectrumPosition::Top);
+        let bottom = spectrum_layout(stage, area, false, true, SpectrumPosition::Bottom);
+        let top_card = top.card.expect("top card");
+        let bottom_card = bottom.card.expect("bottom card");
+        assert!(top.strip.top() < bottom.strip.top());
+        assert_ne!(top_card.bottom(), bottom_card.bottom());
+        assert!(!top.strip.intersects(top_card));
+        assert!(!bottom.strip.intersects(bottom_card));
+    }
+
+    #[test]
+    fn hiding_the_spectrum_gives_its_space_back_to_the_card() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let stage = stage_of(area);
+        for position in [SpectrumPosition::Top, SpectrumPosition::Bottom] {
+            let shown = spectrum_layout(stage, area, false, true, position);
+            let hidden = spectrum_layout(stage, area, false, false, position);
+            assert!(shown.strip.width() > 0.0 && shown.strip.height() > 0.0);
+            assert!(hidden.strip.width() <= 0.0 || hidden.strip.height() <= 0.0);
+            let shown_card = shown.card.expect("shown card");
+            let hidden_card = hidden.card.expect("hidden card");
+            if position == SpectrumPosition::Bottom {
+                assert!(hidden_card.bottom() > shown_card.bottom());
+            } else {
+                assert_eq!(hidden_card.bottom(), shown_card.bottom());
+            }
+            assert!(hidden_card.right() <= area.right() && hidden_card.bottom() <= area.bottom());
+        }
+    }
+
+    #[test]
+    fn spectrum_layout_stays_clear_of_the_stage_content_in_small_and_large_windows() {
+        for size in [(900.0, 700.0), (480.0, 360.0)] {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1));
+            let stage = stage_of(area);
+            let (cover, title, artist) = stage_text(stage);
+            let close = Rect::from_center_size(area.min + vec2(44.0, 42.0), Vec2::splat(38.0));
+            let focus = Rect::from_center_size(area.min + vec2(90.0, 42.0), Vec2::splat(38.0));
+            for position in [SpectrumPosition::Top, SpectrumPosition::Bottom] {
+                let layout = spectrum_layout(stage, area, false, true, position);
+                let strip = layout.strip;
+                assert!(strip.width() > 0.0);
+                assert!(strip.left() >= area.left() && strip.right() <= area.right());
+                assert!(strip.top() >= area.top() && strip.bottom() <= area.bottom());
+                assert!(!strip.intersects(close));
+                assert!(!strip.intersects(focus));
+                assert!(!strip.intersects(cover));
+                assert!(!strip.intersects(title));
+                assert!(!strip.intersects(artist));
+                if let Some(card) = layout.card {
+                    assert!(!strip.intersects(card));
+                    assert!(card.right() <= area.right() && card.bottom() <= area.bottom());
+                }
+            }
+            let focused = spectrum_layout(stage, area, true, true, SpectrumPosition::Bottom);
+            assert!(focused.card.is_none());
+            assert!(focused.strip.left() >= area.left() && focused.strip.right() <= area.right());
+        }
+    }
+
+    #[test]
+    fn vinyl_accelerates_smoothly_and_decelerates_to_a_full_stop() {
+        let mut view = VinylView::new();
+        let start = Instant::now();
+        view.sync_at("song", true, true, true, false, start);
+        assert_eq!(view.speed, 0.0);
+        assert_eq!(view.phase, 0.0);
+        assert_eq!(vinyl_repaint_delays(&view, true), vec![FRAME]);
+
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(120));
+        assert!(view.speed > 0.0 && view.speed < VINYL_SPEED);
+        assert!(view.phase > 0.0);
+        let first = view.speed;
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(240));
+        assert!(view.speed > first);
+        for step in 3..=30 {
+            view.sync_at("song", true, true, true, false, start + Duration::from_millis(step * 100));
+        }
+        assert!(view.speed > VINYL_SPEED * 0.9);
+        assert_eq!(vinyl_repaint_delays(&view, true), vec![FRAME]);
+
+        let paused = start + Duration::from_millis(3100);
+        view.sync_at("song", false, true, true, false, paused);
+        let slowing = view.speed;
+        assert!(slowing > 0.0 && slowing < VINYL_SPEED);
+        let phase = view.phase;
+        view.sync_at("song", false, true, true, false, paused + Duration::from_millis(100));
+        assert!(view.speed < slowing);
+        assert!(view.phase > phase);
+        assert_eq!(vinyl_repaint_delays(&view, true), vec![FRAME]);
+
+        let mut at = paused;
+        for _ in 0..50 {
+            at += Duration::from_millis(100);
+            view.sync_at("song", false, true, true, false, at);
+            if view.speed == 0.0 {
+                break;
+            }
+        }
+        assert_eq!(view.speed, 0.0);
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+        let stopped = view.phase;
+        view.sync_at("song", false, true, true, false, at + Duration::from_millis(500));
+        assert_eq!(view.phase, stopped);
+    }
+
+    #[test]
+    fn vinyl_keeps_its_angle_when_the_cover_changes() {
+        let mut view = VinylView::new();
+        let start = Instant::now();
+        view.sync_at("first", true, true, true, false, start);
+        view.sync_at("first", true, true, true, false, start + Duration::from_millis(120));
+        let angle = view.phase;
+        assert!(angle > 0.0);
+
+        view.sync_at("second", true, true, true, false, start + Duration::from_millis(140));
+        assert_eq!(view.key, "second");
+        assert!(view.phase > angle);
+    }
+
+    #[test]
+    fn vinyl_stops_painting_when_hidden_reduced_or_stopped() {
+        let mut view = VinylView::new();
+        let start = Instant::now();
+        view.sync_at("song", true, true, true, false, start);
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(100));
+        assert!(!vinyl_repaint_delays(&view, true).is_empty());
+
+        view.sync_at("song", true, false, true, false, start + Duration::from_millis(200));
+        assert_eq!(view.speed, 0.0);
+        assert_eq!(view.target, 0.0);
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(300));
+        assert_eq!(vinyl_repaint_delays(&view, true), vec![FRAME]);
+        view.sync_at("song", true, true, false, true, start + Duration::from_millis(400));
+        assert_eq!(view.speed, 0.0);
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+
+        view.sync_at("", true, true, true, false, start + Duration::from_millis(500));
+        assert_eq!(view.phase, 0.0);
+        assert_eq!(view.key, "");
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+    }
+
+    #[test]
+    fn vinyl_record_fits_the_stage_and_keeps_text_clear() {
+        for size in [(900.0, 700.0), (480.0, 360.0)] {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1));
+            let stage = stage_of(area);
+            let geometry = stage_geometry(stage, 80.0, 20.0, true, true);
+            let ring = (geometry.record.width() - geometry.art.width()) * 0.5;
+            assert!((0.0..=VINYL_RING_MAX).contains(&ring));
+            assert!(geometry.record.width() >= geometry.art.width());
+            assert!(geometry.record.contains(geometry.art.center()));
+            assert!(geometry.art.contains(geometry.record.center()));
+            assert!(geometry.record.left() >= stage.left() && geometry.record.right() <= stage.right());
+            assert!(geometry.record.top() >= stage.top() + 56.0 - 0.01);
+            assert!(geometry.below > geometry.record.bottom());
+            let (_, title, _) = stage_text(stage);
+            assert!(title.top() >= geometry.below - 0.01);
+        }
+    }
+
+    #[test]
+    fn stage_cover_grows_with_the_available_space_and_leaves_room_to_breathe() {
+        let mut previous = 0.0;
+        for width in [640.0, 760.0, 900.0, 1100.0, 1400.0] {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 700.0));
+            let stage = stage_of(area);
+            let side = stage_art_side(stage, false, true);
+            assert!((120.0..=STAGE_ART).contains(&side));
+            assert!(side >= previous, "cover shrank when the stage grew to {width}");
+            assert!(stage.width() - side >= 96.0 - 0.01, "cover crowds the stage at {width}");
+            previous = side;
+        }
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        assert_eq!(stage_art_side(stage_of(area), false, false), 0.0);
+    }
+
+    #[test]
+    fn playing_cover_springs_do_not_share_state_across_widgets() {
+        let ctx = egui::Context::default();
+        let first = expressive::spring_hashed(
+            &ctx,
+            Id::new(("playing-cover", "bar")),
+            &(0usize, "https://example.invalid/a.jpg".to_owned()),
+            1.0,
+            expressive::FAST_SPATIAL,
+        );
+        let second = expressive::spring_hashed(
+            &ctx,
+            Id::new(("playing-cover", "queue-current")),
+            &(0usize, "https://example.invalid/a.jpg".to_owned()),
+            1.0,
+            expressive::FAST_SPATIAL,
+        );
+        assert_eq!(first, 0.0);
+        assert_eq!(second, 0.0);
+    }
+
+    #[test]
+    fn current_lyric_line_follows_the_playback_position() {
+        let lyrics = Lyrics {
+            lines: vec![(0, "one".into()), (1_000, "two".into()), (2_500, "three".into())],
+            romanized: vec![None, None, None],
+            synced: true,
+            source: "test".into(),
+        };
+        assert_eq!(lyric_index(&lyrics, 0), Some(0));
+        assert_eq!(lyric_index(&lyrics, 999), Some(0));
+        assert_eq!(lyric_index(&lyrics, 1_000), Some(1));
+        assert_eq!(lyric_index(&lyrics, 2_499), Some(1));
+        assert_eq!(lyric_index(&lyrics, 10_000), Some(2));
+        let plain = Lyrics { synced: false, ..lyrics };
+        assert_eq!(lyric_index(&plain, 10_000), None);
+    }
+
+    #[test]
+    fn stage_lyric_excerpt_stays_beside_the_cover_and_clear_of_the_card() {
+        for size in [(1366.0, 768.0), (1100.0, 700.0), (900.0, 700.0)] {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1));
+            let stage = stage_of(area);
+            let geometry = stage_geometry(stage, 80.0, 20.0, true, true);
+            if let Some((lyric, over_cover)) = stage_lyric_area(stage, geometry.art) {
+                assert!(lyric.left() >= stage.left());
+                assert!(lyric.right() <= stage.right());
+                assert!(lyric.top() >= stage.top());
+                assert!(lyric.bottom() <= stage.bottom());
+                if over_cover {
+                    assert!(geometry.art.contains_rect(lyric));
+                } else {
+                    assert!(lyric.left() >= geometry.art.right());
+                    assert!(!lyric.intersects(geometry.art));
+                }
+            }
+        }
+        let empty = stage_lyric_area(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0)), Rect::NOTHING);
+        assert!(empty.is_none());
+    }
+
+    #[test]
+    fn stage_halo_wraps_the_cover_and_stays_clear_of_the_title() {
+        for size in [(900.0, 700.0), (640.0, 600.0), (480.0, 360.0)] {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1));
+            let stage = stage_of(area);
+            let geometry = stage_geometry(stage, 80.0, 20.0, true, true);
+            let halo = stage_halo(geometry.art, stage);
+            assert!(halo.contains_rect(geometry.art));
+            assert!(halo.left() >= stage.left() && halo.right() <= stage.right());
+            assert!(halo.top() >= stage.top() && halo.bottom() <= stage.bottom());
+            assert!(halo.bottom() < geometry.below, "halo reached the title at {size:?}");
+        }
+    }
+
+    #[test]
+    fn hiding_the_vinyl_and_artwork_removes_their_reserved_space() {
+        let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 700.0));
+        let stage = stage_of(area);
+        let shown = stage_geometry(stage, 80.0, 20.0, true, true);
+        let artwork = stage_geometry(stage, 80.0, 20.0, false, true);
+        let hidden = stage_geometry(stage, 80.0, 20.0, false, false);
+        assert!(artwork.record.width() <= 0.0 || artwork.record.height() <= 0.0);
+        assert!(artwork.art.width() > 0.0 && artwork.art.height() > 0.0);
+        assert!(hidden.record.width() <= 0.0 || hidden.record.height() <= 0.0);
+        assert!(hidden.art.width() <= 0.0 || hidden.art.height() <= 0.0);
+        assert!(artwork.below <= shown.below);
+        assert!(hidden.below < artwork.below);
+        assert!(hidden.below >= stage.top() + 56.0 - 0.01);
+    }
+
+    #[test]
+    fn vinyl_rotation_off_returns_to_zero_then_stays_still() {
+        let mut view = VinylView::new();
+        let start = Instant::now();
+        view.sync_at("song", true, true, true, false, start);
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(100));
+        let spinning = view.phase;
+        assert!(spinning > 0.0);
+
+        view.sync_at("song", true, true, false, false, start + Duration::from_millis(200));
+        assert!(view.phase > spinning);
+        assert_eq!(vinyl_repaint_delays(&view, true), vec![FRAME]);
+        for step in 3..=80 {
+            view.sync_at("song", true, true, false, false, start + Duration::from_millis(step * 100));
+        }
+        assert_eq!(view.phase, 0.0);
+        assert_eq!(view.speed, 0.0);
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+
+        view.sync_at("song", true, true, false, false, start + Duration::from_millis(9000));
+        assert_eq!(view.phase, 0.0);
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(9100));
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(9200));
+        assert!(view.phase > 0.0 && view.speed > 0.0 && view.speed < VINYL_SPEED);
+    }
+
+    #[test]
+    fn reduced_motion_aligns_the_vinyl_immediately_without_repainting() {
+        let mut view = VinylView::new();
+        let start = Instant::now();
+        view.sync_at("song", true, true, true, false, start);
+        view.sync_at("song", true, true, true, false, start + Duration::from_millis(100));
+        assert!(view.phase > 0.0);
+
+        view.sync_at("song", true, true, false, true, start + Duration::from_millis(200));
+        assert_eq!(view.phase, 0.0);
+        assert_eq!(view.speed, 0.0);
+        assert!(vinyl_repaint_delays(&view, true).is_empty());
+    }
+
+    #[test]
+    fn appearance_rows_fit_inside_their_card() {
+        use std::{cell::RefCell, rc::Rc};
+        let rows = Rc::new(RefCell::new(Vec::new()));
+        let captured = rows.clone();
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut cursor_y = 0.0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let card = section(ui, "Appearance", 2.0 * CARD_PAD + APPEARANCE_ROWS as f32 * SETTING_ROW, |ui| {
+                    for _ in 0..APPEARANCE_ROWS {
+                        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
+                        captured.borrow_mut().push(rect);
+                    }
+                });
+                cursor_y = ui.cursor().min.y;
+                let drawn = captured.borrow();
+                assert_eq!(drawn.len(), APPEARANCE_ROWS);
+                assert!(drawn[0].top() >= card.top() + CARD_PAD);
+                for pair in drawn.windows(2) {
+                    assert!(pair[0].bottom() <= pair[1].top());
+                }
+                assert!(drawn[APPEARANCE_ROWS - 1].bottom() <= card.bottom() - CARD_PAD);
+                assert!(cursor_y >= card.bottom() + SECTION_GAP);
+            });
+        });
+    }
+
+    #[test]
+    fn home_featured_layout_fits_every_supported_width() {
+        for width in [560.0, 604.0, 696.0, 790.0, 900.0, 1100.0, 1400.0] {
+            let layout = featured_layout(width);
+            let slot = Rect::from_min_size(pos2(268.0, 88.0), vec2(width, layout.height));
+            let areas = layout.areas(slot);
+            assert!(layout.art > 0.0 && layout.height > layout.art);
+            assert!(areas.text.width() >= 80.0);
+            assert!(areas.cover.left() >= slot.left() && areas.cover.top() >= slot.top());
+            assert!(areas.cover.right() <= slot.right() && areas.cover.bottom() <= slot.bottom());
+            assert!(areas.text.left() >= areas.cover.right(), "text overlaps cover at {width}");
+            assert!(areas.text.right() <= slot.right() - 19.0, "text overflow at {width}");
+            assert!(areas.controls.left() >= areas.cover.right(), "controls overlap cover at {width}");
+            assert!(areas.controls.right() <= slot.right() - 19.0, "controls overflow at {width}");
+            assert!(areas.controls.top() >= areas.text.bottom(), "controls overlap artist at {width}");
+            assert!((width - 120.0).max(80.0) >= 80.0);
+        }
+        assert!(featured_layout(560.0).compact);
+        assert!(!featured_layout(900.0).compact);
+    }
+
+    #[test]
+    fn featured_text_and_controls_follow_the_card_origin() {
+        let layout = featured_layout(790.0);
+        let size = vec2(790.0, layout.height);
+        let moved = layout.areas(Rect::from_min_size(pos2(268.0, 88.0), size));
+        let local = layout.areas(Rect::from_min_size(pos2(0.0, 88.0), size));
+        assert_eq!(moved.text.left() - local.text.left(), 268.0);
+        assert_eq!(moved.controls.right() - local.controls.right(), 268.0);
+        assert!(moved.text.left() > moved.cover.left());
+    }
+
+    #[test]
+    fn home_shelves_keep_cards_and_labels_inside_their_cells() {
+        for width in [560.0, 696.0, 1000.0, 1400.0] {
+            let (count, card_width) = columns(width, CARD_MIN, CARD_GAP);
+            assert!(count >= 1);
+            let used = count as f32 * card_width + CARD_GAP * (count - 1) as f32;
+            assert!(used <= width + 0.01, "cards overflow at {width}");
+            assert!(card_width + CARD_TEXT >= card_width + 54.0);
+        }
+    }
+
+    #[test]
+    fn side_panels_share_space_without_closing_the_queue() {
+        assert_eq!(side_panels(1366.0, false, true), (false, false, true));
+        assert_eq!(side_panels(1366.0, true, true), (true, false, false));
+        assert_eq!(side_panels(LYRICS_MIN_WINDOW + QUEUE_WIDTH, true, true), (true, false, true));
+        assert_eq!(side_panels(900.0, true, true), (false, true, false));
+    }
+
+    #[test]
+    fn side_panels_leave_room_for_the_home() {
+        let with_queue = QUEUE_MIN_WINDOW - SIDEBAR_WIDTH - QUEUE_WIDTH;
+        let with_lyrics = LYRICS_MIN_WINDOW - SIDEBAR_WIDTH - LYRICS_WIDTH;
+        let with_both = LYRICS_MIN_WINDOW + QUEUE_WIDTH - SIDEBAR_WIDTH - QUEUE_WIDTH - LYRICS_WIDTH;
+        assert_eq!(with_both, with_lyrics);
+        for width in [with_queue, with_lyrics, with_both] {
+            assert!(width >= featured_layout(width).controls_right + 20.0);
+            assert!(width >= CARD_MIN * 3.0 + CARD_GAP * 2.0);
+        }
+    }
+
+    #[test]
+    fn spectrum_bars_grow_from_the_baseline_and_fit_every_band() {
+        let strip = Rect::from_min_size(pos2(0.0, 0.0), vec2(320.0, 32.0));
+        assert!(spectrum_bar(spectrum_slot(strip, 0), 0).is_none());
+        let low = spectrum_bar(spectrum_slot(strip, 0), 64).expect("low bar").0;
+        let high = spectrum_bar(spectrum_slot(strip, 0), 192).expect("high bar").0;
+        assert!(low.height() < high.height());
+        assert_eq!(low.bottom(), strip.bottom());
+        assert_eq!(high.bottom(), strip.bottom());
+        for index in 0..spectrum::BANDS {
+            let slot = spectrum_slot(strip, index);
+            assert!(slot.left() >= strip.left() && slot.right() <= strip.right());
         }
     }
 }

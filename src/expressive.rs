@@ -2,7 +2,9 @@
 
 use eframe::egui::epaint::{PathShape, PathStroke, Vertex};
 use eframe::egui::{self, Color32, Id, Pos2, Rect, Shape, Stroke, TextureId, Vec2, vec2};
+use std::collections::hash_map::DefaultHasher;
 use std::f32::consts::TAU;
+use std::hash::{Hash, Hasher};
 
 pub const RADIUS_NONE: f32 = 0.0;
 pub const RADIUS_XS: f32 = 4.0;
@@ -441,7 +443,11 @@ pub fn textured_outline(rect: Rect, points: Vec<Vec2>, texture: TextureId, tint:
     masked(rect, points, texture, tint)
 }
 
-pub fn masked(rect: Rect, points: Vec<Vec2>, texture: TextureId, tint: Color32) -> Shape {
+fn rotate(point: Vec2, cos: f32, sin: f32) -> Vec2 {
+    vec2(point.x * cos - point.y * sin, point.x * sin + point.y * cos)
+}
+
+fn masked_with(rect: Rect, points: &[Vec2], texture: TextureId, tint: Color32, cos: f32, sin: f32) -> Shape {
     let center = Vertex {
         pos: rect.center(),
         uv: pos2(0.5, 0.5),
@@ -452,9 +458,10 @@ pub fn masked(rect: Rect, points: Vec<Vec2>, texture: TextureId, tint: Color32) 
         ..Default::default()
     };
     mesh.vertices.push(center);
-    for point in &points {
+    for point in points {
+        let turned = rotate(*point, cos, sin);
         mesh.vertices.push(Vertex {
-            pos: rect.center() + vec2(point.x * rect.width() * 0.5, point.y * rect.height() * 0.5),
+            pos: rect.center() + vec2(turned.x * rect.width() * 0.5, turned.y * rect.height() * 0.5),
             uv: pos2((point.x + 1.0) * 0.5, (point.y + 1.0) * 0.5),
             color: tint,
         });
@@ -463,6 +470,15 @@ pub fn masked(rect: Rect, points: Vec<Vec2>, texture: TextureId, tint: Color32) 
         mesh.add_triangle(0, index as u32 + 1, (index + 1) as u32 % points.len() as u32 + 1);
     }
     Shape::mesh(mesh)
+}
+
+pub fn masked(rect: Rect, points: Vec<Vec2>, texture: TextureId, tint: Color32) -> Shape {
+    masked_with(rect, &points, texture, tint, 1.0, 0.0)
+}
+
+pub fn textured_outline_rotated(rect: Rect, points: &[Vec2], texture: TextureId, tint: Color32, angle: f32) -> Shape {
+    let (sin, cos) = angle.sin_cos();
+    masked_with(rect, points, texture, tint, cos, sin)
 }
 
 fn pos2(x: f32, y: f32) -> Pos2 {
@@ -495,6 +511,16 @@ pub const WAVE_LEVEL: Spring = Spring {
     damping: 1.0,
 };
 
+pub const EMPHASIZED_SPATIAL: Spring = Spring {
+    stiffness: 420.0,
+    damping: 0.68,
+};
+
+pub fn smoothstep(value: f32) -> f32 {
+    let value = value.clamp(0.0, 1.0);
+    value * value * (3.0 - 2.0 * value)
+}
+
 #[derive(Clone, Copy)]
 struct State {
     value: f32,
@@ -502,19 +528,22 @@ struct State {
     time: f64,
 }
 
-pub fn spring_keyed(ctx: &egui::Context, id: Id, key: &str, target: f32, settings: Spring) -> f32 {
-    let now = ctx.input(|input| input.time);
+fn spring_changed<T: Clone + PartialEq + Send + Sync + 'static>(ctx: &egui::Context, id: Id, key: T) -> bool {
     let key_id = id.with("key");
-    let changed = ctx.data_mut(|data| {
-        let stored = data.get_temp_mut_or_insert_with::<String>(key_id, String::new);
-        if *stored != key {
-            *stored = key.to_owned();
+    ctx.data_mut(|data| {
+        let stored = data.get_temp_mut_or_insert_with::<Option<T>>(key_id, || None);
+        if stored.as_ref() != Some(&key) {
+            *stored = Some(key);
             true
         } else {
             false
         }
-    });
-    if changed {
+    })
+}
+
+pub fn spring_keyed(ctx: &egui::Context, id: Id, key: &str, target: f32, settings: Spring) -> f32 {
+    if spring_changed(ctx, id, key.to_owned()) {
+        let now = ctx.input(|input| input.time);
         ctx.data_mut(|data| {
             data.insert_temp(
                 id,
@@ -529,10 +558,40 @@ pub fn spring_keyed(ctx: &egui::Context, id: Id, key: &str, target: f32, setting
     spring(ctx, id, target, settings)
 }
 
-pub fn spring(ctx: &egui::Context, id: Id, target: f32, settings: Spring) -> f32 {
-    if crate::motion::reduced() {
-        return target;
+pub fn spring_keyed_value<T: Clone + PartialEq + Send + Sync + 'static>(
+    ctx: &egui::Context,
+    id: Id,
+    key: T,
+    target: f32,
+    settings: Spring,
+) -> f32 {
+    if spring_changed(ctx, id, key) {
+        let now = ctx.input(|input| input.time);
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id,
+                State {
+                    value: 0.0,
+                    velocity: 0.0,
+                    time: now,
+                },
+            );
+        });
     }
+    spring(ctx, id, target, settings)
+}
+
+pub fn spring_hashed<T: Hash>(ctx: &egui::Context, id: Id, key: &T, target: f32, settings: Spring) -> f32 {
+    let mut hasher = DefaultHasher::new();
+    key.hash(&mut hasher);
+    spring_keyed_value(ctx, id, hasher.finish(), target, settings)
+}
+
+pub fn spring(ctx: &egui::Context, id: Id, target: f32, settings: Spring) -> f32 {
+    spring_with(ctx, id, target, settings, crate::motion::reduced())
+}
+
+fn spring_with(ctx: &egui::Context, id: Id, target: f32, settings: Spring, reduced: bool) -> f32 {
     let now = ctx.input(|input| input.time);
     let (state, moving) = ctx.data_mut(|data| {
         let entry = data.get_temp_mut_or_insert_with(id, || State {
@@ -540,6 +599,14 @@ pub fn spring(ctx: &egui::Context, id: Id, target: f32, settings: Spring) -> f32
             velocity: 0.0,
             time: now,
         });
+        if reduced {
+            *entry = State {
+                value: target,
+                velocity: 0.0,
+                time: now,
+            };
+            return (*entry, false);
+        }
         let elapsed = (now - entry.time).clamp(0.0, 0.05) as f32;
         entry.time = now;
         let delta = entry.value - target;
@@ -621,6 +688,46 @@ mod tests {
         assert_eq!(morph_outline(start, end, 1.0), end.sample(SAMPLES));
     }
 
+    fn spring_frames(ctx: &egui::Context, id: Id, target: f32, settings: Spring, frames: usize, delta: f32) -> Vec<f32> {
+        let mut values = Vec::with_capacity(frames);
+        for step in 0..frames {
+            let t = (step as f64) * (delta as f64);
+            ctx.input_mut(|input| {
+                input.time = t;
+                input.stable_dt = delta;
+                input.predicted_dt = delta;
+            });
+            ctx.begin_pass(Default::default());
+            values.push(spring(ctx, id, target, settings));
+            let _ = ctx.end_pass();
+        }
+        values
+    }
+
+    fn spring_frames_with(
+        ctx: &egui::Context,
+        id: Id,
+        target: f32,
+        settings: Spring,
+        frames: usize,
+        delta: f32,
+        reduced: bool,
+    ) -> Vec<f32> {
+        let mut values = Vec::with_capacity(frames);
+        for step in 0..frames {
+            let t = (step as f64) * (delta as f64);
+            ctx.input_mut(|input| {
+                input.time = t;
+                input.stable_dt = delta;
+                input.predicted_dt = delta;
+            });
+            ctx.begin_pass(Default::default());
+            values.push(spring_with(ctx, id, target, settings, reduced));
+            let _ = ctx.end_pass();
+        }
+        values
+    }
+
     #[test]
     fn spring_repaints_without_holding_context_state_lock() {
         let ctx = egui::Context::default();
@@ -628,6 +735,60 @@ mod tests {
         assert_eq!(spring(&ctx, id, 0.0, FAST_SPATIAL), 0.0);
         let changed = spring(&ctx, id, 1.0, FAST_SPATIAL);
         assert!((0.0..=1.0).contains(&changed));
+    }
+
+    #[test]
+    fn reduced_spring_returns_target_immediately() {
+        let ctx = egui::Context::default();
+        let id = Id::new("spring-reduced");
+        let values = spring_frames_with(&ctx, id, 1.0, EMPHASIZED_SPATIAL, 4, 1.0 / 60.0, true);
+        assert!(values.iter().all(|value| (*value - 1.0).abs() < f32::EPSILON));
+    }
+
+    #[test]
+    fn normal_spring_animates_toward_target() {
+        let ctx = egui::Context::default();
+        let id = Id::new("spring-normal");
+        let _ = spring_frames_with(&ctx, id, 0.0, EMPHASIZED_SPATIAL, 1, 1.0 / 60.0, false);
+        let values = spring_frames_with(&ctx, id, 1.0, EMPHASIZED_SPATIAL, 6, 1.0 / 60.0, false);
+        assert!(values[0] < 1.0);
+        assert!(values.windows(2).any(|pair| pair[1] > pair[0]));
+        assert!(values.last().is_some_and(|value| *value > 0.0));
+    }
+
+    #[test]
+    fn reduced_spring_clears_stale_state() {
+        let ctx = egui::Context::default();
+        let id = Id::new("spring-reduced-clears");
+        let _ = spring_frames_with(&ctx, id, 0.0, EMPHASIZED_SPATIAL, 1, 1.0 / 60.0, false);
+        let animated = spring_frames_with(&ctx, id, 1.0, EMPHASIZED_SPATIAL, 3, 1.0 / 60.0, false);
+        assert!(animated.last().is_some_and(|value| *value < 1.0));
+        let reduced = spring_frames_with(&ctx, id, 0.0, EMPHASIZED_SPATIAL, 1, 1.0 / 60.0, true);
+        assert_eq!(reduced[0], 0.0);
+        let resumed = spring_frames_with(&ctx, id, 1.0, EMPHASIZED_SPATIAL, 1, 1.0 / 60.0, false);
+        assert!(resumed[0] < 1.0);
+    }
+
+    #[test]
+    fn smoothstep_is_clamped_and_centered() {
+        assert_eq!(smoothstep(-1.0), 0.0);
+        assert_eq!(smoothstep(0.0), 0.0);
+        assert_eq!(smoothstep(0.5), 0.5);
+        assert_eq!(smoothstep(1.0), 1.0);
+        assert_eq!(smoothstep(2.0), 1.0);
+    }
+
+    #[test]
+    fn typed_spring_key_accepts_changed_keys() {
+        let ctx = egui::Context::default();
+        let id = Id::new("typed-spring-key");
+        assert!(spring_changed(&ctx, id, true));
+        assert!(!spring_changed(&ctx, id, true));
+        assert!(spring_changed(&ctx, id, false));
+        assert!(!spring_changed(&ctx, id, false));
+        let first = spring_keyed_value(&ctx, id, true, 0.0, FAST_SPATIAL);
+        let second = spring_keyed_value(&ctx, id, false, 1.0, FAST_SPATIAL);
+        assert!(first.is_finite() && second.is_finite());
     }
 
     #[test]
@@ -639,5 +800,33 @@ mod tests {
         assert_eq!(mesh.vertices.len(), 13);
         assert_eq!(mesh.indices.len(), 36);
         assert_eq!(mesh.vertices[0].uv, pos2(0.5, 0.5));
+    }
+
+    #[test]
+    fn rotated_texture_keeps_circular_points_on_the_same_radius() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 80.0));
+        let points = Glyph::Circle.sample(16);
+        let shape = textured_outline_rotated(rect, &points, TextureId::default(), Color32::WHITE, TAU / 3.0);
+        let Shape::Mesh(mesh) = shape else { panic!("expected a mesh") };
+        for vertex in mesh.vertices.iter().skip(1) {
+            let offset = vertex.pos - rect.center();
+            assert!((offset.length() - 40.0).abs() < 0.01);
+            let uv = vertex.uv - pos2(0.5, 0.5);
+            assert!((uv.length() - 0.5).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn rotated_texture_moves_its_uvs_with_the_geometry() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(80.0, 80.0));
+        let points = [vec2(1.0, 0.0), vec2(0.0, 1.0)];
+        let shape = textured_outline_rotated(rect, &points, TextureId::default(), Color32::WHITE, TAU / 4.0);
+        let Shape::Mesh(mesh) = shape else { panic!("expected a mesh") };
+        let first = &mesh.vertices[1];
+        let second = &mesh.vertices[2];
+        assert!((first.uv - pos2(1.0, 0.5)).length() < 0.001);
+        assert!((second.uv - pos2(0.5, 1.0)).length() < 0.001);
+        assert!((first.pos - pos2(rect.center().x, rect.center().y + 40.0)).length() < 0.01);
+        assert!((second.pos - pos2(rect.center().x - 40.0, rect.center().y)).length() < 0.01);
     }
 }

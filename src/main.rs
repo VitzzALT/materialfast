@@ -16,6 +16,8 @@ mod parked;
 mod playback;
 mod player;
 mod romanize;
+mod session;
+mod spectrum;
 mod theme;
 mod tray;
 mod ui;

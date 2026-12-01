@@ -134,6 +134,77 @@ pub enum Repeat {
     One,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpectrumPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl SpectrumPosition {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Top => Self::Bottom,
+            Self::Bottom => Self::Top,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MiniLyricsPosition {
+    #[default]
+    Stage,
+    Queue,
+}
+
+impl MiniLyricsPosition {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Stage => Self::Queue,
+            Self::Queue => Self::Stage,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiScale {
+    #[default]
+    Auto,
+    S125,
+    S150,
+    S200,
+}
+
+impl UiScale {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::S125,
+            Self::S125 => Self::S150,
+            Self::S150 => Self::S200,
+            Self::S200 => Self::Auto,
+        }
+    }
+
+    pub fn previous(self) -> Self {
+        match self {
+            Self::Auto => Self::S200,
+            Self::S125 => Self::Auto,
+            Self::S150 => Self::S125,
+            Self::S200 => Self::S150,
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn effective_zoom_factor(user_pref: UiScale) -> f32 {
+    match user_pref {
+        UiScale::Auto => 1.0,
+        UiScale::S125 => 1.25,
+        UiScale::S150 => 1.5,
+        UiScale::S200 => 2.0,
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -154,6 +225,8 @@ pub struct Saved {
     pub position_ms: u64,
     pub lyrics_open: bool,
     pub lyrics_romanized: bool,
+    pub mini_lyrics: bool,
+    pub mini_lyrics_position: MiniLyricsPosition,
     pub discord: bool,
     pub discord_headline: Headline,
     pub discord_name: String,
@@ -169,6 +242,15 @@ pub struct Saved {
     pub notes_seen: String,
     pub browser: String,
     pub cover_shape: usize,
+    pub spectrum_position: SpectrumPosition,
+    pub dynamic_colors: bool,
+    pub spectrum_visible: bool,
+    pub album_artwork: bool,
+    pub vinyl_visible: bool,
+    pub vinyl_rotation: bool,
+    pub overlay_cover: bool,
+    pub ui_scale: UiScale,
+    pub library_order: Vec<String>,
 }
 
 pub enum Words {
@@ -238,6 +320,8 @@ impl Default for Saved {
             position_ms: 0,
             lyrics_open: false,
             lyrics_romanized: false,
+            mini_lyrics: true,
+            mini_lyrics_position: MiniLyricsPosition::Stage,
             discord: false,
             discord_headline: Headline::App,
             discord_name: String::new(),
@@ -252,6 +336,15 @@ impl Default for Saved {
             notes_seen: String::new(),
             browser: String::new(),
             cover_shape: 0,
+            spectrum_position: SpectrumPosition::Top,
+            dynamic_colors: true,
+            spectrum_visible: true,
+            album_artwork: true,
+            vinyl_visible: true,
+            vinyl_rotation: true,
+            overlay_cover: true,
+            ui_scale: UiScale::Auto,
+            library_order: Vec::new(),
         }
     }
 }
@@ -344,6 +437,17 @@ pub enum Action {
     OverlayControls(bool),
     OverlayNextUp(bool),
     CycleCoverShape,
+    SpectrumPosition(SpectrumPosition),
+    DynamicColors(bool),
+    SpectrumVisible(bool),
+    AlbumArtwork(bool),
+    VinylVisible(bool),
+    VinylRotation(bool),
+    OverlayCover(bool),
+    MiniLyrics(bool),
+    MiniLyricsPosition(MiniLyricsPosition),
+    FocusSearch,
+    UiScale(UiScale),
 }
 
 enum Event {
@@ -387,8 +491,11 @@ pub struct App {
     requested_inner: Option<egui::Vec2>,
     replaced: Option<Replaced>,
     growing: Option<(Route, usize, usize)>,
+    applied_zoom_factor: Option<f32>,
     playback: Arc<Mutex<Playback>>,
     speaker: Speaker,
+    spectrum_view: ui::SpectrumView,
+    vinyl_view: ui::VinylView,
     synced: u64,
     pub sign_in: Option<SignIn>,
     pub library: Vec<Item>,
@@ -428,6 +535,7 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, query: Option<String>, autoplay: bool, updated: bool) -> Self {
+        crate::session::remember_window(cc);
         ui::install(&cc.egui_ctx);
         wake::point_at_window(cc.egui_ctx.clone());
         let mut saved = starting_state(cc);
@@ -491,8 +599,11 @@ impl App {
             requested_inner: None,
             replaced: None,
             growing: None,
+            applied_zoom_factor: None,
             playback,
             speaker,
+            spectrum_view: ui::SpectrumView::new(),
+            vinyl_view: ui::VinylView::new(),
             synced: 0,
             sign_in: None,
             library: Vec::new(),
@@ -597,7 +708,7 @@ impl App {
     }
 
     fn look_up_lyrics(&mut self) {
-        if !self.expanded || !self.saved.lyrics_open {
+        if !self.saved.lyrics_open {
             return;
         }
         let Some(song) = self.now_playing() else {
@@ -721,6 +832,18 @@ impl App {
 
     pub fn now_playing(&self) -> Option<&Item> {
         self.saved.queue.get(self.saved.current?)
+    }
+
+    pub fn spectrum_bands(&self) -> &[u8; crate::spectrum::BANDS] {
+        self.spectrum_view.bands()
+    }
+
+    pub fn spectrum_opacity(&self) -> f32 {
+        self.spectrum_view.opacity()
+    }
+
+    pub fn vinyl_phase(&self) -> f32 {
+        self.vinyl_view.phase()
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1118,6 +1241,15 @@ impl App {
             if free && input.consume_key(Modifiers::COMMAND, Key::Z) {
                 out.push(Action::Undo);
             }
+            if input.consume_key(Modifiers::COMMAND, Key::Plus) || input.consume_key(Modifiers::COMMAND, Key::Equals) {
+                out.push(Action::UiScale(self.saved.ui_scale.next()));
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::Minus) {
+                out.push(Action::UiScale(self.saved.ui_scale.previous()));
+            }
+            if input.consume_key(Modifiers::COMMAND, Key::Num0) {
+                out.push(Action::UiScale(UiScale::Auto));
+            }
             if self.expanded && free && input.consume_key(Modifiers::NONE, Key::Escape) {
                 out.push(Action::Expand(false));
             }
@@ -1206,6 +1338,15 @@ impl App {
             Action::OverlayControls(shown) => self.saved.overlay_controls = shown,
             Action::OverlayNextUp(shown) => self.saved.overlay_next_up = shown,
             Action::CycleCoverShape => self.saved.cover_shape = (self.saved.cover_shape + 1) % expressive::COVER_SHAPES.len(),
+            Action::SpectrumPosition(position) => self.saved.spectrum_position = position,
+            Action::DynamicColors(enabled) => self.saved.dynamic_colors = enabled,
+            Action::SpectrumVisible(shown) => self.saved.spectrum_visible = shown,
+            Action::AlbumArtwork(shown) => self.saved.album_artwork = shown,
+            Action::VinylVisible(shown) => self.saved.vinyl_visible = shown,
+            Action::VinylRotation(enabled) => self.saved.vinyl_rotation = enabled,
+            Action::OverlayCover(shown) => self.saved.overlay_cover = shown,
+            Action::MiniLyrics(shown) => self.saved.mini_lyrics = shown,
+            Action::MiniLyricsPosition(position) => self.saved.mini_lyrics_position = position,
             Action::Like(item) => {
                 let liked = !self.saved.liked.iter().any(|known| known.key() == item.key());
                 let mut item = item;
@@ -1347,6 +1488,8 @@ impl App {
                 self.saved.discord_name = name;
                 self.saved.discord_headline = Headline::Custom;
             }
+            Action::FocusSearch => self.focus_search = true,
+            Action::UiScale(scale) => self.saved.ui_scale = scale,
         }
     }
 }
@@ -1428,6 +1571,11 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         wake::frame_drawn();
+        let desired_zoom = effective_zoom_factor(self.saved.ui_scale);
+        if self.applied_zoom_factor != Some(desired_zoom) {
+            ctx.set_zoom_factor(desired_zoom);
+            self.applied_zoom_factor = Some(desired_zoom);
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         if std::mem::take(&mut self.fresh_window) {
             tray::present_new_window(ctx);
@@ -1482,6 +1630,27 @@ impl eframe::App for App {
         let mut playback = playback.lock().unwrap();
         self.speaker.follow_default_device(&mut playback.player);
         self.sync(&mut playback);
+        let spectrum_visible = self.expanded && self.now_playing().is_some() && self.saved.spectrum_visible;
+        let active_playback = self.playing() && !self.player.loading();
+        self.spectrum_view.sync(
+            self.player.spectrum(),
+            spectrum_visible,
+            crate::motion::reduced(),
+            active_playback,
+            Instant::now(),
+        );
+        self.spectrum_view.tick(ctx, active_playback, crate::motion::renderable(ctx));
+        let vinyl_visible = self.expanded && crate::motion::renderable(ctx) && self.saved.vinyl_visible;
+        let cover = self
+            .saved
+            .current
+            .and_then(|current| self.saved.queue.get(current))
+            .map(|item| self.saved.covers.of(item))
+            .unwrap_or_default();
+        let vinyl_spin = self.saved.vinyl_rotation && !crate::motion::reduced();
+        self.vinyl_view
+            .sync(cover, active_playback, vinyl_visible, vinyl_spin, crate::motion::reduced());
+        self.vinyl_view.tick(ctx, vinyl_visible);
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
         }
@@ -1719,6 +1888,90 @@ mod tests {
     }
 
     #[test]
+    fn the_spectrum_position_is_saved_and_defaults_to_top() {
+        assert_eq!(SpectrumPosition::default(), SpectrumPosition::Top);
+        assert_eq!(SpectrumPosition::Top.next(), SpectrumPosition::Bottom);
+        assert_eq!(SpectrumPosition::Bottom.next(), SpectrumPosition::Top);
+        assert_eq!(Saved::default().spectrum_position, SpectrumPosition::Top);
+        let saved = Saved {
+            spectrum_position: SpectrumPosition::Bottom,
+            ..Saved::default()
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let restored: Saved = serde_json::from_str(&text).unwrap();
+        assert_eq!(restored.spectrum_position, SpectrumPosition::Bottom);
+        let old: Saved = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert_eq!(old.spectrum_position, SpectrumPosition::Top);
+    }
+
+    #[test]
+    fn mini_lyrics_settings_cycle_and_persist() {
+        assert_eq!(MiniLyricsPosition::default(), MiniLyricsPosition::Stage);
+        assert_eq!(MiniLyricsPosition::Stage.next(), MiniLyricsPosition::Queue);
+        assert_eq!(MiniLyricsPosition::Queue.next(), MiniLyricsPosition::Stage);
+        let defaults = Saved::default();
+        assert!(defaults.mini_lyrics);
+        assert_eq!(defaults.mini_lyrics_position, MiniLyricsPosition::Stage);
+        let saved = Saved {
+            mini_lyrics: false,
+            mini_lyrics_position: MiniLyricsPosition::Queue,
+            ..Saved::default()
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let restored: Saved = serde_json::from_str(&text).unwrap();
+        assert!(!restored.mini_lyrics);
+        assert_eq!(restored.mini_lyrics_position, MiniLyricsPosition::Queue);
+        let old: Saved = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert!(old.mini_lyrics);
+        assert_eq!(old.mini_lyrics_position, MiniLyricsPosition::Stage);
+    }
+
+    #[test]
+    fn visual_preferences_are_saved_and_default_to_on() {
+        let defaults = Saved::default();
+        assert!(defaults.dynamic_colors);
+        assert!(defaults.spectrum_visible);
+        assert!(defaults.album_artwork);
+        assert!(defaults.vinyl_visible);
+        assert!(defaults.vinyl_rotation);
+        assert!(defaults.overlay_cover);
+
+        let saved = Saved {
+            dynamic_colors: false,
+            spectrum_visible: false,
+            album_artwork: false,
+            vinyl_visible: false,
+            vinyl_rotation: false,
+            overlay_cover: false,
+            ..Saved::default()
+        };
+        let text = serde_json::to_string(&saved).unwrap();
+        let restored: Saved = serde_json::from_str(&text).unwrap();
+        assert!(!restored.dynamic_colors);
+        assert!(!restored.spectrum_visible);
+        assert!(!restored.album_artwork);
+        assert!(!restored.vinyl_visible);
+        assert!(!restored.vinyl_rotation);
+        assert!(!restored.overlay_cover);
+
+        let old: Saved = serde_json::from_str(r#"{"volume":0.5}"#).unwrap();
+        assert!(old.dynamic_colors);
+        assert!(old.spectrum_visible);
+        assert!(old.album_artwork);
+        assert!(old.vinyl_visible);
+        assert!(old.vinyl_rotation);
+        assert!(old.overlay_cover);
+
+        let older: Saved = serde_json::from_str(r#"{"volume":0.5,"spectrum_animated":false,"spectrum_visible":false}"#).unwrap();
+        assert!(!older.spectrum_visible);
+        assert!(older.dynamic_colors);
+        assert!(older.album_artwork);
+        assert!(older.vinyl_visible);
+        assert!(older.vinyl_rotation);
+        assert!(older.overlay_cover);
+    }
+
+    #[test]
     fn a_stopped_state_still_round_trips_with_user_data() {
         let song = |id: &str| Item {
             video_id: id.into(),
@@ -1743,5 +1996,18 @@ mod tests {
         assert_eq!(restored.liked, saved.liked);
         assert_eq!(restored.recent, saved.recent);
         assert_eq!(restored.pinned, saved.pinned);
+    }
+
+    #[test]
+    fn effective_zoom_factor_returns_expected_values() {
+        assert_eq!(effective_zoom_factor(UiScale::Auto), 1.0);
+        assert_eq!(effective_zoom_factor(UiScale::S125), 1.25);
+        assert_eq!(effective_zoom_factor(UiScale::S150), 1.5);
+        assert_eq!(effective_zoom_factor(UiScale::S200), 2.0);
+    }
+
+    #[test]
+    fn effective_zoom_factor_default_is_auto() {
+        assert_eq!(effective_zoom_factor(UiScale::default()), 1.0);
     }
 }

@@ -1,4 +1,5 @@
 use crate::opus::OpusStream;
+use crate::spectrum;
 use crate::ytm;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -30,6 +31,7 @@ const URL_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 const URL_CACHE_ENTRIES: usize = 64;
 const SELFTEST_FAR_SEEK_MS: u64 = 20 * 60 * 1000;
 const DEVICE_POLL: Duration = Duration::from_secs(2);
+const DEVICE_RETRIES: u32 = 3;
 const LOAD_RETRIES: u32 = 3;
 const STALL_AFTER: Duration = Duration::from_millis(700);
 const RECOVERED_AFTER_MS: u64 = 5000;
@@ -39,9 +41,83 @@ fn retry_delay(retry: u32) -> Option<Duration> {
     (1..=LOAD_RETRIES).contains(&retry).then(|| Duration::from_secs(1 << (retry - 1)))
 }
 
+fn device_retry_delay(retry: u32) -> Duration {
+    Duration::from_secs(2u64.pow(retry.clamp(1, DEVICE_RETRIES)))
+}
+
+fn device_loss(error: &rodio::cpal::StreamError) -> bool {
+    use rodio::cpal::StreamError;
+    match error {
+        StreamError::DeviceNotAvailable => true,
+        StreamError::BackendSpecific { err } => {
+            let description = err.description.to_ascii_lowercase();
+            [
+                "no such device",
+                "no such file or directory",
+                "device or resource busy",
+                "device not available",
+                "device disconnected",
+                "connection reset by peer",
+                "connection refused",
+                "broken pipe",
+            ]
+            .iter()
+            .any(|needle| description.contains(needle))
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeviceRecovery {
+    attempts: u32,
+    retry_at: Option<Instant>,
+    announced: bool,
+}
+
+impl DeviceRecovery {
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|at| now >= at)
+    }
+
+    fn signal_loss(&mut self, now: Instant) {
+        if self.retry_at.is_some() {
+            return;
+        }
+        if self.attempts >= DEVICE_RETRIES {
+            self.attempts = 0;
+            self.announced = false;
+        }
+        self.retry_at = Some(now + device_retry_delay(self.attempts + 1));
+    }
+
+    fn failed(&mut self, now: Instant) -> bool {
+        if self.retry_at.is_none() && self.attempts >= DEVICE_RETRIES {
+            self.attempts = 0;
+            self.announced = false;
+        }
+        let announce = !self.announced;
+        self.announced = true;
+        self.attempts = (self.attempts + 1).min(DEVICE_RETRIES + 1);
+        self.retry_at = (self.attempts <= DEVICE_RETRIES).then(|| now + device_retry_delay(self.attempts));
+        announce
+    }
+
+    fn recovered(&mut self) {
+        *self = Self::default();
+    }
+}
+
 type Wake = Arc<dyn Fn() + Send + Sync>;
 type Chunks = Arc<Mutex<Receiver<Chunk>>>;
 type Urls = Arc<Mutex<HashMap<String, (Instant, ytm::Stream)>>>;
+type DecodeWorker = (
+    Arc<Shared>,
+    Arc<ytm::Client>,
+    Urls,
+    Wake,
+    Arc<spectrum::Spectrum>,
+    spectrum::Analyzer,
+);
 
 #[derive(Default)]
 struct Shared {
@@ -521,21 +597,28 @@ fn is_current(shared: &Shared, generation: u64) -> bool {
     shared.generation.load(Relaxed) == generation
 }
 
-fn decode_loop(
-    commands: Receiver<Cmd>,
-    replies: Sender<Cmd>,
-    pcm: SyncSender<Chunk>,
-    shared: Arc<Shared>,
-    yt: Arc<ytm::Client>,
-    urls: Urls,
-    wake: Wake,
-) {
+fn analyse_chunk(analyzer: &mut spectrum::Analyzer, chunk: &Chunk, paused: bool) {
+    if paused {
+        analyzer.feed(&[], analyzer.rate(), chunk.channels.max(1), chunk.epoch);
+    } else {
+        analyzer.feed(&chunk.samples, chunk.rate, chunk.channels, chunk.epoch);
+    }
+}
+
+fn reset_spectrum(analyzer: &mut spectrum::Analyzer, spectrum: &spectrum::Spectrum, epoch: u64) {
+    spectrum.reset();
+    analyzer.feed(&[], analyzer.rate(), 1, epoch);
+}
+
+fn decode_loop(commands: Receiver<Cmd>, replies: Sender<Cmd>, pcm: SyncSender<Chunk>, worker: DecodeWorker) {
+    let (shared, yt, urls, wake, spectrum, mut analyzer) = worker;
     let mut track: Option<Track> = None;
     let mut pending: Option<Chunk> = None;
     let mut resume: Option<u64> = None;
     let mut epoch = 0;
     let mut recoveries = 0;
     let mut recovered_from: Option<u64> = None;
+    let mut was_paused = true;
     loop {
         if let Some(chunk) = pending.take() {
             match pcm.try_send(chunk) {
@@ -576,6 +659,7 @@ fn decode_loop(
                     (recoveries, recovered_from) = (0, None);
                 }
                 (track, pending, resume, epoch) = (None, None, resume_ms, started);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
                 let (replies, shared, yt, urls) = (replies.clone(), shared.clone(), yt.clone(), urls.clone());
                 std::thread::spawn(move || {
                     let mut attempt = retry;
@@ -631,6 +715,7 @@ fn decode_loop(
             }
             Some(Cmd::Seek { ms, epoch: flushed }) => {
                 (pending, epoch) = (None, flushed);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
                 match &mut track {
                     Some(track) => track.seek(ms),
                     None => resume = Some(ms),
@@ -641,9 +726,17 @@ fn decode_loop(
                 epoch: stopped,
             }) if is_current(&shared, generation) => {
                 (track, pending, resume, epoch) = (None, None, None, stopped);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
                 (recoveries, recovered_from) = (0, None);
             }
             _ => {}
+        }
+        let paused = shared.paused.load(Relaxed);
+        if paused != was_paused {
+            if !paused {
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
+            }
+            was_paused = paused;
         }
         if pending.is_some() {
             continue;
@@ -653,6 +746,7 @@ fn decode_loop(
         };
         match playing.next_chunk(epoch) {
             Ok(Some(chunk)) => {
+                analyse_chunk(&mut analyzer, &chunk, paused);
                 if recovered_from.is_some_and(|from| chunk.start_ms >= from + RECOVERED_AFTER_MS) {
                     (recoveries, recovered_from) = (0, None);
                 }
@@ -706,6 +800,7 @@ pub struct Speaker {
     device: Option<String>,
     device_lost: Arc<AtomicBool>,
     device_polled: Instant,
+    recovery: DeviceRecovery,
 }
 
 impl Speaker {
@@ -715,9 +810,10 @@ impl Speaker {
             device: None,
             device_lost: Arc::default(),
             device_polled: Instant::now(),
+            recovery: DeviceRecovery::default(),
         };
         speaker.open(player);
-        if speaker.stream.is_none() {
+        if speaker.stream.is_none() && speaker.recovery.failed(Instant::now()) {
             player.fail(NO_OUTPUT);
         }
         speaker
@@ -727,7 +823,7 @@ impl Speaker {
         self.device_lost.store(false, Relaxed);
         let lost = self.device_lost.clone();
         let notice_loss = move |error| {
-            lost.fetch_or(matches!(error, rodio::cpal::StreamError::DeviceNotAvailable), Relaxed);
+            lost.fetch_or(device_loss(&error), Relaxed);
         };
         let stream = rodio::OutputStreamBuilder::from_default_device()
             .and_then(|device| device.with_error_callback(notice_loss).open_stream_or_fallback())
@@ -737,32 +833,44 @@ impl Speaker {
             player.connect(stream.mixer());
             stream
         });
-        self.device = default_device().filter(|_| self.stream.is_some());
+        self.device = default_device();
     }
 
     pub fn follow_default_device(&mut self, player: &mut Player) {
-        if self.device_polled.elapsed() < DEVICE_POLL {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.device_polled) < DEVICE_POLL {
             return;
         }
-        self.device_polled = Instant::now();
-        if default_device() == self.device && !self.device_lost.load(Relaxed) {
+        self.device_polled = now;
+        let lost = self.device_lost.swap(false, Relaxed);
+        if lost {
+            self.recovery.signal_loss(now);
+        }
+        let changed = default_device() != self.device;
+        if !changed && !self.recovery.due(now) {
             return;
         }
         let paused = player.paused();
         player.disconnect();
-        let played = self.stream.take().is_some();
+        let _ = self.stream.take();
         self.open(player);
         player.set_paused(paused);
-        if played && self.stream.is_none() {
+        if self.stream.is_some() {
+            self.recovery.recovered();
+        } else if self.recovery.failed(now) {
             player.fail(NO_OUTPUT);
         }
     }
 }
 
 #[derive(Clone)]
-pub struct Status(Arc<Shared>);
+pub struct Status(Arc<Shared>, Arc<spectrum::Spectrum>);
 
 impl Status {
+    pub fn spectrum(&self) -> &spectrum::Spectrum {
+        &self.1
+    }
+
     pub fn paused(&self) -> bool {
         self.0.paused.load(Relaxed)
     }
@@ -797,6 +905,7 @@ pub struct Player {
     volume: f32,
     yt: Arc<ytm::Client>,
     urls: Urls,
+    spectrum: Arc<spectrum::Spectrum>,
 }
 
 impl Player {
@@ -807,8 +916,11 @@ impl Player {
         let urls = Urls::default();
         let (commands, inbox) = mpsc::channel();
         let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
-        let worker = (commands.clone(), shared.clone(), yt.clone(), urls.clone(), wake.clone());
-        std::thread::spawn(move || decode_loop(inbox, worker.0, pcm, worker.1, worker.2, worker.3, worker.4));
+        let spectrum = Arc::new(spectrum::Spectrum::new());
+        let analyzer = spectrum::Analyzer::new(spectrum.clone(), 48_000);
+        let replies = commands.clone();
+        let worker = (shared.clone(), yt.clone(), urls.clone(), wake.clone(), spectrum.clone(), analyzer);
+        std::thread::spawn(move || decode_loop(inbox, replies, pcm, worker));
         Self {
             commands,
             shared,
@@ -818,11 +930,12 @@ impl Player {
             volume: 1.0,
             yt,
             urls,
+            spectrum,
         }
     }
 
     pub fn status(&self) -> Status {
-        Status(self.shared.clone())
+        Status(self.shared.clone(), self.spectrum.clone())
     }
 
     fn connect(&mut self, mixer: &rodio::mixer::Mixer) {
@@ -847,6 +960,8 @@ impl Player {
     pub fn load(&self, video_id: &str) {
         let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
         let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
         self.shared.position_ms.store(0, Relaxed);
         self.shared.duration_ms.store(0, Relaxed);
         self.shared.buffered.store(0, Relaxed);
@@ -868,6 +983,8 @@ impl Player {
     pub fn stop(&mut self) {
         let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
         let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
         self.shared.position_ms.store(0, Relaxed);
         self.shared.duration_ms.store(0, Relaxed);
         self.shared.buffered.store(0, Relaxed);
@@ -892,6 +1009,8 @@ impl Player {
 
     pub fn seek(&self, ms: u64) {
         let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
         self.shared.position_ms.store(ms, Relaxed);
         self.shared.ended.store(false, Relaxed);
         let _ = self.commands.send(Cmd::Seek { ms, epoch });
@@ -997,6 +1116,34 @@ pub fn selftest(query: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn tone_chunk(epoch: u64, hz: f64, frames: usize) -> Chunk {
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let value = (std::f64::consts::TAU * hz * frame as f64 / 48_000.0).sin() as f32 * 0.8;
+            samples.push(value);
+            samples.push(value);
+        }
+        Chunk {
+            samples,
+            start_ms: 0,
+            epoch,
+            rate: 48_000,
+            channels: 2,
+            end: false,
+        }
+    }
+
+    fn silent_chunk(epoch: u64) -> Chunk {
+        Chunk {
+            samples: vec![0.0; 8],
+            start_ms: 0,
+            epoch,
+            rate: 48_000,
+            channels: 2,
+            end: false,
+        }
+    }
+
     #[test]
     fn retries_back_off_and_stop() {
         assert_eq!(retry_delay(0), None);
@@ -1051,6 +1198,69 @@ mod tests {
         assert!(!is_current(&shared, 7));
     }
 
+    fn backend_error(description: &str) -> rodio::cpal::StreamError {
+        rodio::cpal::StreamError::BackendSpecific {
+            err: rodio::cpal::BackendSpecificError {
+                description: description.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn only_device_failures_are_classified_as_audio_device_loss() {
+        assert!(device_loss(&rodio::cpal::StreamError::DeviceNotAvailable));
+        assert!(device_loss(&backend_error("ALSA lib pcm.c: No such file or directory")));
+        assert!(device_loss(&backend_error("Device or resource busy")));
+        assert!(device_loss(&backend_error("Connection reset by peer")));
+        assert!(!device_loss(&backend_error("buffer underrun")));
+        assert!(!device_loss(&backend_error("invalid argument")));
+    }
+
+    #[test]
+    fn device_retries_back_off_and_announce_the_failure_once() {
+        let mut recovery = DeviceRecovery::default();
+        let start = Instant::now();
+
+        assert!(recovery.failed(start));
+        assert_eq!(recovery.retry_at, Some(start + device_retry_delay(1)));
+        assert!(!recovery.failed(start + device_retry_delay(1)));
+        assert_eq!(recovery.retry_at, Some(start + device_retry_delay(1) + device_retry_delay(2)));
+        assert!(!recovery.failed(start + device_retry_delay(1) + device_retry_delay(2)));
+        assert!(!recovery.failed(start + device_retry_delay(1) + device_retry_delay(2) + device_retry_delay(3)));
+        assert_eq!(recovery.retry_at, None);
+        assert!(!recovery.due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_new_device_loss_after_recovery_is_announced_once() {
+        let mut recovery = DeviceRecovery::default();
+        let start = Instant::now();
+        assert!(recovery.failed(start));
+        recovery.recovered();
+        assert!(!recovery.announced);
+        assert_eq!(recovery.retry_at, None);
+        assert!(recovery.failed(start + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn device_recovery_keeps_the_current_playback_state() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let player = Player::new(yt, || {});
+        player.shared.paused.store(false, Relaxed);
+        player.shared.position_ms.store(12_345, Relaxed);
+        let generation = player.shared.generation.load(Relaxed);
+        let epoch = player.shared.epoch.load(Relaxed);
+        let mut recovery = DeviceRecovery::default();
+
+        let now = Instant::now();
+        assert!(recovery.failed(now));
+        assert!(!recovery.failed(now + DEVICE_POLL));
+        assert!(!player.paused());
+        assert_eq!(player.position_ms(), 12_345);
+        assert_eq!(player.shared.generation.load(Relaxed), generation);
+        assert_eq!(player.shared.epoch.load(Relaxed), epoch);
+    }
+
     #[test]
     fn a_reopened_output_keeps_playing_the_queued_audio() {
         let shared = Arc::new(Shared::default());
@@ -1076,5 +1286,114 @@ mod tests {
         assert_eq!(second.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample == 0.5).count(), 4);
         assert_eq!(shared.position_ms.load(Relaxed), 2000);
         assert!(queue(3000));
+    }
+
+    #[test]
+    fn the_spectrum_is_exposed_through_status_and_starts_disabled() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let player = Player::new(yt, || {});
+        let status = player.status();
+        assert!(!status.spectrum().enabled());
+        status.spectrum().set_enabled(true);
+        assert!(player.status().spectrum().enabled());
+    }
+
+    #[test]
+    fn decoded_chunks_feed_the_analyser_only_while_enabled() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+        let tone = tone_chunk(1, 440.0, frames);
+
+        analyse_chunk(&mut analyzer, &tone, false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+
+        shared.set_enabled(true);
+        analyse_chunk(&mut analyzer, &tone, false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+
+        let held = shared.snapshot().expect("stable frame");
+        shared.set_enabled(false);
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 880.0, frames), false);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
+    }
+
+    #[test]
+    fn a_new_epoch_or_stop_discards_the_previous_spectrum() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, frames), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+
+        reset_spectrum(&mut analyzer, &shared, 2);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+        analyse_chunk(&mut analyzer, &silent_chunk(2), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+
+        analyse_chunk(&mut analyzer, &tone_chunk(2, 440.0, frames), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+        reset_spectrum(&mut analyzer, &shared, 2);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn pausing_holds_the_last_spectrum_frame() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, frames), false);
+        let held = shared.snapshot().expect("stable frame");
+        analyse_chunk(&mut analyzer, &silent_chunk(1), true);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
+
+        reset_spectrum(&mut analyzer, &shared, 1);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn load_seek_and_stop_invalidate_the_spectrum() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        let stale = [9u8; spectrum::BANDS];
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.load("song");
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.seek(1000);
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.stop();
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn draining_the_audio_source_does_not_change_the_spectrum() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, spectrum::WINDOW + 8 * spectrum::HOP), false);
+        let held = shared.snapshot().expect("stable frame");
+
+        let state = Arc::new(Shared::default());
+        let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let chunks: Chunks = Arc::new(Mutex::new(chunks));
+        pcm.try_send(silent_chunk(1)).expect("queued chunk");
+        let mut source = PcmSource::new(chunks, state, Arc::new(|| {}));
+        assert_eq!(source.by_ref().take(SILENCE_SAMPLES).count(), SILENCE_SAMPLES);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
     }
 }
