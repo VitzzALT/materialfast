@@ -6,9 +6,12 @@ mod auth;
 mod discord;
 mod expressive;
 mod hotkeys;
+mod library;
 mod media;
 mod motion;
 mod opus;
+mod scale;
+mod translate;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -31,7 +34,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Materialfast";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = env!("TUBEFAST_VERSION");
 const APP_ID: &str = "tubefast";
 const CRASH_LOG: &str = "crash.log";
 const CRASH_LOG_BYTES: u64 = 64 * 1024;
