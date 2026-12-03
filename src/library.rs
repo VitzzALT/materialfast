@@ -390,6 +390,14 @@ pub fn merge_library(previous: &[Item], fetched: LibraryParts) -> Vec<Item> {
 
 impl SidebarLayout {
     pub fn migrate(&mut self, pinned: &[Item], returning_user: bool) {
+        self.migrate_with_library_order(pinned, returning_user, &[]);
+    }
+
+    /// Migrate 0.11.0 sidebar state. `library_order` is the legacy Saved.library_order
+    /// (Vec<String> of browse IDs). It is applied only once, preserves first-seen order,
+    /// ignores empty/unknown/duplicate IDs, and appends any remaining known items in their
+    /// existing stable order. No items are removed or duplicated.
+    pub fn migrate_with_library_order(&mut self, pinned: &[Item], returning_user: bool, library_order: &[String]) {
         if self.migrated {
             return;
         }
@@ -405,7 +413,48 @@ impl SidebarLayout {
             }
             self.items.insert(item.browse_id.clone(), item.clone());
         }
+        self.apply_library_order(library_order);
         self.migrated = true;
+    }
+
+    pub fn apply_library_order(&mut self, library_order: &[String]) {
+        if library_order.is_empty() {
+            return;
+        }
+        let mut seen = HashSet::new();
+        let mut ordered: Vec<SidebarEntry> = Vec::new();
+        for id in library_order {
+            let id = id.trim();
+            if id.is_empty() || !seen.insert(id.to_owned()) {
+                continue;
+            }
+            if let Some(pos) = self.entries.iter().position(|e| matches!(e, SidebarEntry::Item(bid) if bid == id)) {
+                ordered.push(self.entries[pos].clone());
+            } else if self.items.contains_key(id) {
+                // Known item metadata exists but entry missing - preserve it.
+                ordered.push(SidebarEntry::Item(id.to_owned()));
+            }
+            // Unknown/removed IDs are ignored.
+        }
+        // Append remaining entries (folders, items not in legacy order) in stable existing order.
+        for entry in &self.entries {
+            match entry {
+                SidebarEntry::Item(id) => {
+                    if seen.insert(id.clone()) {
+                        ordered.push(entry.clone());
+                    }
+                }
+                SidebarEntry::Folder(id) => {
+                    let key = format!("folder:{id}");
+                    if seen.insert(key) {
+                        ordered.push(entry.clone());
+                    }
+                }
+            }
+        }
+        if !ordered.is_empty() {
+            self.entries = ordered;
+        }
     }
 
     pub fn cached_items(&self, loaded: &[LibrarySource]) -> Vec<Item> {
@@ -1591,5 +1640,85 @@ mod tests {
         assert_eq!(usable_sidebar_width(50.0), SIDEBAR_WIDTH_MIN);
         assert_eq!(usable_sidebar_width(900.0), SIDEBAR_WIDTH_MAX);
         assert_eq!(usable_sidebar_width(280.0), 280.0);
+    }
+
+    fn layout_with(items: &[Item]) -> SidebarLayout {
+        let mut layout = SidebarLayout::default();
+        for item in items {
+            layout.pin_item(item);
+        }
+        layout
+    }
+
+    #[test]
+    fn library_order_migration_preserves_order_and_ignores_noise() {
+        let items = five_items();
+        let mut layout = layout_with(&items);
+        // Legacy order: reorders, includes duplicate, unknown, empty, and removed.
+        let legacy = vec![
+            "VL5".to_owned(),
+            "".to_owned(),
+            "UNKNOWN".to_owned(),
+            "VL1".to_owned(),
+            "VL1".to_owned(),
+            "MPREb_3".to_owned(),
+        ];
+        layout.migrate_with_library_order(&[], false, &legacy);
+        // Known ordered first (deduped), unknown/empty ignored, remaining known appended stably.
+        assert_eq!(root_ids(&layout), ["VL5", "VL1", "MPREb_3", "VL2", "UC4"]);
+    }
+
+    #[test]
+    fn library_order_migration_empty_list_is_noop() {
+        let items = five_items();
+        let mut layout = layout_with(&items);
+        let before = root_ids(&layout);
+        layout.migrate_with_library_order(&[], false, &[]);
+        assert_eq!(root_ids(&layout), before);
+    }
+
+    #[test]
+    fn library_order_migration_unknown_and_removed_items_do_not_create_entries() {
+        let items = five_items();
+        let mut layout = layout_with(&items[..3]); // VL1, VL2, MPREb_3
+        let legacy = vec!["GONE1".to_owned(), "VL9".to_owned(), "".to_owned()];
+        layout.migrate_with_library_order(&[], false, &legacy);
+        assert_eq!(root_ids(&layout), ["VL1", "VL2", "MPREb_3"]);
+    }
+
+    #[test]
+    fn library_order_migration_preserves_folders_and_appends_them() {
+        let items = five_items();
+        let mut layout = SidebarLayout::default();
+        layout.pin_item(&items[0]);
+        let folder = layout.create_folder("Mix");
+        layout.pin_item(&items[1]);
+        layout.pin_item(&items[2]);
+        // Legacy only references items; folder should remain, appended in stable position.
+        let legacy = vec!["MPREb_3".to_owned(), "VL1".to_owned()];
+        layout.migrate_with_library_order(&[], false, &legacy);
+        assert_eq!(layout.entries[0], SidebarEntry::Item("MPREb_3".into()));
+        assert_eq!(layout.entries[1], SidebarEntry::Item("VL1".into()));
+        // folder and remaining item appended, folder preserved
+        assert!(layout.entries.iter().any(|e| matches!(e, SidebarEntry::Folder(id) if id == &folder)));
+        assert!(layout.entries.iter().any(|e| matches!(e, SidebarEntry::Item(id) if id == "VL2")));
+        // no duplicates
+        let mut seen = std::collections::HashSet::new();
+        for e in &layout.entries {
+            let k = match e { SidebarEntry::Item(id) => id.clone(), SidebarEntry::Folder(id) => format!("folder:{id}") };
+            assert!(seen.insert(k), "duplicate entry");
+        }
+    }
+
+    #[test]
+    fn library_order_migration_can_restore_known_item_not_in_entries() {
+        let items = five_items();
+        let mut layout = SidebarLayout::default();
+        // item metadata known but not in entries
+        layout.items.insert(items[3].browse_id.clone(), items[3].clone());
+        layout.pin_item(&items[0]);
+        let legacy = vec!["UC4".to_owned(), "VL1".to_owned()];
+        layout.migrate_with_library_order(&[], false, &legacy);
+        assert_eq!(root_ids(&layout), ["UC4", "VL1"]);
     }
 }

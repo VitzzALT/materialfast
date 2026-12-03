@@ -131,7 +131,7 @@ struct Shared {
     paused: AtomicBool,
     ended: AtomicBool,
     failed: AtomicBool,
-    error: Mutex<Option<String>>,
+    error: Mutex<Option<ytm::StreamError>>,
 }
 
 struct Chunk {
@@ -154,7 +154,7 @@ enum Cmd {
     Opened(Track),
     Failed {
         generation: u64,
-        message: String,
+        message: ytm::StreamError,
     },
     Seek {
         ms: u64,
@@ -362,13 +362,15 @@ struct Track {
 }
 
 impl Track {
-    fn open(yt: &ytm::Client, urls: &Urls, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, String> {
+    fn open(yt: &ytm::Client, urls: &Urls, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, ytm::StreamError> {
         let mut stream = resolve(yt, urls, video_id)?;
         let fallback = stream.fallback.take();
-        Self::open_stream(yt, stream, video_id, generation, shared).or_else(|message| match fallback {
-            Some(aac) => Self::open_stream(yt, *aac, video_id, generation, shared),
-            None => Err(message),
-        })
+        Self::open_stream(yt, stream, video_id, generation, shared)
+            .map_err(ytm::StreamError::from)
+            .or_else(|message| match fallback {
+                Some(aac) if !message.unavailable => Self::open_stream(yt, *aac, video_id, generation, shared).map_err(ytm::StreamError::from),
+                Some(_) | None => Err(message),
+            })
     }
 
     fn open_stream(yt: &ytm::Client, stream: ytm::Stream, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, String> {
@@ -489,13 +491,16 @@ impl Track {
     }
 }
 
-fn resolve(yt: &ytm::Client, urls: &Urls, video_id: &str) -> Result<ytm::Stream, String> {
+fn resolve(yt: &ytm::Client, urls: &Urls, video_id: &str) -> Result<ytm::Stream, ytm::StreamError> {
     if let Some((at, stream)) = urls.lock().unwrap().get(video_id)
         && at.elapsed() < URL_LIFETIME
     {
         return Ok(stream.clone());
     }
-    let stream = yt.stream(video_id)?;
+    let stream = yt
+        .stream_if_current(video_id, || true)
+        .map_err(|error| error)?
+        .ok_or_else(|| ytm::StreamError::from("Stream resolution was cancelled".to_owned()))?;
     let mut urls = urls.lock().unwrap();
     if urls.len() >= URL_CACHE_ENTRIES {
         urls.clear();
@@ -674,6 +679,9 @@ fn decode_loop(commands: Receiver<Cmd>, replies: Sender<Cmd>, pcm: SyncSender<Ch
                             }
                         }
                         let opened = Track::open(&yt, &urls, &video_id, generation, &shared).or_else(|message| {
+                            if message.unavailable {
+                                return Err(message);
+                            }
                             urls.lock().unwrap().remove(&video_id);
                             if shared.generation.load(Relaxed) == generation && yt.refresh_clients() {
                                 Track::open(&yt, &urls, &video_id, generation, &shared)
@@ -682,7 +690,7 @@ fn decode_loop(commands: Receiver<Cmd>, replies: Sender<Cmd>, pcm: SyncSender<Ch
                             }
                         });
                         attempt += 1;
-                        if opened.is_ok() || retry_delay(attempt).is_none() {
+                        if opened.is_ok() || opened.as_ref().is_err_and(|error| error.unavailable) || retry_delay(attempt).is_none() {
                             break opened;
                         }
                     };
@@ -780,7 +788,7 @@ fn decode_loop(commands: Receiver<Cmd>, replies: Sender<Cmd>, pcm: SyncSender<Ch
                         });
                     } else {
                         shared.failed.store(true, Relaxed);
-                        *shared.error.lock().unwrap() = Some(message);
+                        *shared.error.lock().unwrap() = Some(ytm::StreamError::from(message));
                     }
                     wake();
                 }
@@ -953,7 +961,20 @@ impl Player {
     }
 
     fn fail(&self, message: &str) {
-        *self.shared.error.lock().unwrap() = Some(message.to_owned());
+        *self.shared.error.lock().unwrap() = Some(ytm::StreamError::from(message.to_owned()));
+        self.shared.failed.store(true, Relaxed);
+        self.shared.loading.store(false, Relaxed);
+        (self.wake)();
+    }
+
+    #[cfg(test)]
+    pub fn fail_unavailable(&self, message: &str) {
+        *self.shared.error.lock().unwrap() = Some(ytm::StreamError {
+            message: message.to_owned(),
+            unavailable: true,
+        });
+        self.shared.failed.store(true, Relaxed);
+        self.shared.loading.store(false, Relaxed);
         (self.wake)();
     }
 
@@ -1061,7 +1082,7 @@ impl Player {
         self.shared.ended.swap(false, Relaxed)
     }
 
-    pub fn take_error(&self) -> Option<String> {
+    pub fn take_error(&self) -> Option<ytm::StreamError> {
         self.shared.error.lock().unwrap().take()
     }
 }
@@ -1074,7 +1095,7 @@ pub fn selftest(query: &str) -> Result<String, String> {
     let radio = yt.radio(&song.video_id)?;
     let shared = Arc::new(Shared::default());
     let opening = Instant::now();
-    let mut track = Track::open(&yt, &Urls::default(), &song.video_id, 0, &shared)?;
+    let mut track = Track::open(&yt, &Urls::default(), &song.video_id, 0, &shared).map_err(|e| e.message)?;
     let opened = opening.elapsed();
     let mut frames = 0u64;
     let mut peak = 0f32;
@@ -1159,7 +1180,7 @@ mod tests {
         player.load("old");
         let stale = player.shared.generation.load(Relaxed);
         let epoch = player.shared.epoch.load(Relaxed);
-        *player.shared.error.lock().unwrap() = Some("late failure".into());
+        *player.shared.error.lock().unwrap() = Some(ytm::StreamError::from("late failure".to_owned()));
         player.shared.ended.store(true, Relaxed);
         player.stop();
         assert!(!is_current(&player.shared, stale));

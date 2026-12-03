@@ -1,6 +1,10 @@
 use crate::app::{
-    Action, App, Covers, Load, LocalSort, MiniLyricsPosition, OVERLAY_OPACITY_MIN, Repeat, Route, SpectrumPosition, Words, liked_items,
-    recent_items, usable_opacity,
+    Action, App, Covers, Load, LocalSort, MiniLyricsPosition, OVERLAY_OPACITY_MIN, QUEUE_WIDTH_MAX, QUEUE_WIDTH_MIN, Repeat, Route,
+    SpectrumPosition, Words, liked_items, recent_items, usable_opacity, usable_queue_width,
+};
+use crate::library::{
+    Catalog, FOLDER_COLORS, ItemKind, LibrarySort, LibraryTab, LibraryView, SIDEBAR_COLLAPSED_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    SidebarSlot, usable_sidebar_width,
 };
 use crate::art::Art;
 use crate::discord::Headline;
@@ -31,15 +35,12 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-const SIDEBAR_WIDTH: f32 = 244.0;
-const QUEUE_WIDTH: f32 = 336.0;
 const QUEUE_MIN_WINDOW: f32 = 1140.0;
 const LYRICS_MIN_WINDOW: f32 = 1180.0;
 const LYRICS_WIDTH: f32 = 332.0;
 const BAR_HEIGHT: f32 = 84.0;
 const ACCOUNT_HEIGHT: f32 = 68.0;
 const UPDATE_HEIGHT: f32 = 50.0;
-const NOTES_WIDTH: f32 = 268.0;
 const TOPBAR_HEIGHT: f32 = 68.0;
 const AMBIENT_HEIGHT: f32 = 380.0;
 const HERO_ART: f32 = 216.0;
@@ -53,6 +54,7 @@ const CARD_TEXT: f32 = 68.0;
 const COMPACT_MIN: f32 = 320.0;
 const COMPACT_ROWS: usize = 3;
 const PAGE_MARGIN: i8 = 32;
+const HEADING_GAP: f32 = 5.0;
 const HOVER_TIME: f32 = 0.1;
 const MENU_WIDTH: f32 = 248.0;
 const QUEUE_ROW: f32 = 52.0;
@@ -898,10 +900,10 @@ fn stage_color(dynamic_colors: bool, has_song: bool, ctx: &egui::Context, cover_
     }
 }
 
-fn side_panels(width: f32, queue_wanted: bool, lyrics_wanted: bool) -> (bool, bool, bool) {
+fn side_panels(width: f32, queue_wanted: bool, lyrics_wanted: bool, queue_width: f32) -> (bool, bool, bool) {
     let queue_fits = queue_wanted && width >= QUEUE_MIN_WINDOW;
     let queue_instead = queue_wanted && !queue_fits;
-    let beside_lyrics = width - if queue_fits { QUEUE_WIDTH } else { 0.0 };
+    let beside_lyrics = width - if queue_fits { queue_width } else { 0.0 };
     let lyrics_fits = lyrics_wanted && beside_lyrics >= LYRICS_MIN_WINDOW;
     (queue_fits, queue_instead, lyrics_fits)
 }
@@ -940,8 +942,9 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             .show(ctx, |ui| now_playing(app, ui, &mut out, stage_tint, waves))
             .inner;
     } else {
+        let sidebar_width = if app.saved.sidebar.collapsed { SIDEBAR_COLLAPSED_WIDTH } else { usable_sidebar_width(app.saved.sidebar.width) };
         egui::SidePanel::left("sidebar")
-            .exact_width(SIDEBAR_WIDTH)
+            .exact_width(sidebar_width)
             .resizable(false)
             .show_separator_line(false)
             .frame(plain(theme::panel()))
@@ -949,7 +952,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
         let width = ctx.content_rect().width();
         let queue_wanted = app.saved.queue_open;
         let lyrics_wanted = app.saved.lyrics_open && app.now_playing().is_some();
-        let (queue_fits, queue_instead, lyrics_fits) = side_panels(width, queue_wanted, lyrics_wanted);
+        let queue_width = usable_queue_width(app.saved.queue_width);
+        let (queue_fits, queue_instead, lyrics_fits) = side_panels(width, queue_wanted, lyrics_wanted, queue_width);
         forget_scroll(false);
         let beside = Id::new("queue-beside");
         if !queue_wanted || ctx.data(|data| data.get_temp::<bool>(beside)) != Some(queue_fits) {
@@ -957,7 +961,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
             forget_scroll(true);
         }
         egui::SidePanel::right("queue")
-            .exact_width(QUEUE_WIDTH)
+            .exact_width(queue_width)
             .resizable(false)
             .show_separator_line(false)
             .frame(plain(theme::panel()))
@@ -981,6 +985,8 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     sign_in_dialog(app, ctx, &mut out);
     notice(app, ctx, &mut out);
     release_notes(app, ctx, &mut out);
+    folder_dialog(app, ctx, &mut out);
+    tag_dialog(app, ctx, &mut out);
     out
 }
 
@@ -1509,6 +1515,26 @@ fn point_at(response: &Response) {
     if response.hovered() {
         response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+}
+
+fn centered_text_origin(center: Pos2, size: Vec2, scale: f32) -> Pos2 {
+    let half = ((size.y / 2.0) * scale).round() / scale;
+    pos2(center.x - size.x / 2.0, (center.y - half) * scale).round() / scale
+}
+
+fn centered_galley(ui: &Ui, rect: Rect, galley: Arc<Galley>, color: Color32) {
+    let origin = centered_text_origin(rect.center(), galley.size(), ui.ctx().pixels_per_point());
+    ui.painter().galley_with_override_text_color(origin, galley, color);
+}
+
+fn panel_toggle(ui: &Ui, rect: Rect, id: Id, symbol: &str, hint: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    let hover = hover_of(ui, &response);
+    ui.painter().rect_filled(rect, expressive::RADIUS_SM, theme::translucent(theme::glass(), 0.35 * hover));
+    let tone = theme::muted().lerp_to_gamma(theme::text(), hover);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, glyph(18.0), tone);
+    describe(&response, hint);
+    response.on_hover_text(hint)
 }
 
 fn icon_button(ui: &Ui, rect: Rect, id: Id, symbol: &str, font: FontId, color: Color32, hint: &str) -> Response {
@@ -2941,7 +2967,8 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     left += 10.0;
 
     let available = (bar.right() - PAGE_MARGIN as f32 - left).max(0.0);
-    let field_width = available.clamp(180.0, 440.0);
+    let menu_reserve = 44.0;
+    let field_width = (available - menu_reserve).clamp(180.0, 440.0);
     let compact = field_width < 320.0;
     let field = Rect::from_min_size(pos2(left, mid - 21.0), vec2(field_width, 42.0));
     let background = ui.painter().add(Shape::Noop);
@@ -3020,6 +3047,20 @@ fn topbar(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
         app.typed = None;
         response.request_focus();
     }
+    let menu_slot = Rect::from_center_size(pos2(bar.right() - 28.0, mid), Vec2::splat(36.0));
+    let menu = icon_button(ui, menu_slot, Id::new("topbar-menu"), icon::DOTS_THREE_VERTICAL, glyph(18.0), theme::muted(), "More options");
+    egui::Popup::menu(&menu).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        ui.set_width(MENU_WIDTH);
+        if menu_row(ui, icon::SPARKLE, glyph(15.0), theme::muted(), "What's new").clicked() {
+            out.push(Action::OpenNotes);
+            ui.close();
+        }
+        menu_divider(ui);
+        if menu_row(ui, icon::GEAR_SIX, glyph(15.0), theme::muted(), "Settings").clicked() {
+            out.push(Action::Go(Route::Settings));
+            ui.close();
+        }
+    });
     ui.allocate_rect(bar, Sense::hover());
 }
 
@@ -3048,56 +3089,68 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
 
     let loading = matches!(app.pages.get(&route), Some(Load::Loading));
     let shown = entrance(ui, Id::new((&route, loading)));
-    let headline = match (&route, app.pages.get(&route)) {
-        (Route::Liked, _) => Some(("Liked songs", !app.saved.liked.is_empty())),
-        (Route::Recent, _) => Some(("Recently played", !app.saved.recent.is_empty())),
+    let headline: Option<(String, bool)> = match (&route, app.pages.get(&route)) {
+        (Route::Liked, _) => Some(("Liked songs".to_owned(), !app.saved.liked.is_empty())),
+        (Route::Recent, _) => Some(("Recently played".to_owned(), !app.saved.recent.is_empty())),
         (Route::Browse(_), Some(Load::Ready(page))) => page.header.as_ref().map(|header| {
             let playable = page.sections.iter().flat_map(|section| &section.items).any(Item::is_song);
-            (header.title.as_str(), playable)
+            (header.title.clone(), playable)
         }),
         (Route::Section(_, title), Some(Load::Ready(page))) => {
             let playable = page.sections.iter().flat_map(|section| &section.items).any(Item::is_song);
-            Some((title.as_str(), playable))
+            Some((title.clone(), playable))
         }
         _ => None,
     };
     let mut local_filter = std::mem::take(&mut app.local_filter);
-    let mut cx = Cx {
-        art: &app.art,
-        covers: &app.saved.covers,
-        playing: app.now_playing().map_or("", |item| item.video_id.as_str()),
-        paused: app.player.paused(),
-        liked: &app.saved.liked,
-        single: matches!(route, Route::Search(_) | Route::Home),
-        cover_shape: app.saved.cover_shape,
-        loading_sections: app
-            .fetching_all
-            .iter()
-            .filter(|(fetching, _)| *fetching == route)
-            .map(|(_, at)| *at)
-            .collect(),
-        out: &mut *out,
-    };
     let margin = Margin {
         left: PAGE_MARGIN,
         right: PAGE_MARGIN,
         top: 8,
         bottom: 56,
     };
-    let scrolled = egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
-        Frame::new().inner_margin(margin).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.set_opacity(shown);
-            match &route {
-                Route::Liked => liked_view(ui, &mut cx, &app.saved.liked, &mut local_filter, app.local_sort),
-                Route::Recent => recent_view(ui, &mut cx, &app.saved.recent, &mut local_filter),
-                Route::Settings => settings(ui, app, cx.out),
-                Route::Search(query) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, Some(query)),
-                Route::Home => home_view(app, ui, &mut cx, stage, waves),
-                Route::Browse(_) | Route::Section(..) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, None),
-            }
+    let scrolled = if route == Route::Library {
+        let r = egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
+            Frame::new().inner_margin(margin).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_opacity(shown);
+                library_page(app, ui, out);
+            });
         });
-    });
+        r
+    } else {
+        let mut cx = Cx {
+            art: &app.art,
+            covers: &app.saved.covers,
+            playing: app.now_playing().map_or("", |item| item.video_id.as_str()),
+            paused: app.player.paused(),
+            liked: &app.saved.liked,
+            single: matches!(route, Route::Search(_) | Route::Home),
+            cover_shape: app.saved.cover_shape,
+            loading_sections: app
+                .fetching_all
+                .iter()
+                .filter(|(fetching, _)| *fetching == route)
+                .map(|(_, at)| *at)
+                .collect(),
+            out: &mut *out,
+        };
+        egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
+            Frame::new().inner_margin(margin).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.set_opacity(shown);
+                match &route {
+                    Route::Liked => liked_view(ui, &mut cx, &app.saved.liked, &mut local_filter, app.local_sort),
+                    Route::Recent => recent_view(ui, &mut cx, &app.saved.recent, &mut local_filter),
+                    Route::Settings => settings(ui, app, cx.out),
+                    Route::Library => {}
+                    Route::Search(query) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, Some(query)),
+                    Route::Home => home_view(app, ui, &mut cx, stage, waves),
+                    Route::Browse(_) | Route::Section(..) => page(ui, &mut cx, app.pages.get(&route), &app.saved.pinned, None),
+                }
+            });
+        })
+    };
     app.local_filter = local_filter;
 
     let past_hero = scrolled.state.offset.y > HERO_ART - 36.0;
@@ -3115,7 +3168,7 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
     pane.set_opacity(stuck);
     pane.painter().rect_filled(strip, 0.0, theme::base());
     wash(pane.painter(), haze, glow, theme::base());
-    if sticky(&pane, strip, title, playable) {
+    if sticky(&pane, strip, &title, playable) {
         let songs = match (&route, app.pages.get(&route)) {
             (Route::Liked, _) => app.saved.liked.clone(),
             (Route::Recent, _) => app.saved.recent.clone(),
@@ -4034,11 +4087,12 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             theme::text(),
             220.0,
         );
+        let label_txt = crate::scale::label(app.saved.ui_scale.unwrap_or(1.0));
         label(
             ui,
             pos2(rect.right() - 22.0, middle),
             Align2::RIGHT_CENTER,
-            ui_scale_name(app.saved.ui_scale),
+            &label_txt,
             medium(expressive::typography::BODY_MEDIUM),
             theme::on_primary_container(),
             120.0,
@@ -4054,7 +4108,12 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         );
         describe(&response, "UI Scale");
         if response.clicked() {
-            out.push(Action::UiScale(app.saved.ui_scale.next()));
+            let fit = app.relative_fit();
+            let options: Vec<f32> = crate::scale::RELATIVE.into_iter().filter(|s| *s <= fit + 0.01).collect();
+            let current = app.saved.ui_scale.unwrap_or(1.0);
+            let at = options.iter().position(|s| (*s - current).abs() < 0.01).unwrap_or(0);
+            let next = options.get((at + 1) % options.len().max(1)).copied().unwrap_or(1.0);
+            out.push(Action::UiScale(Some(next)));
         }
     });
 }
@@ -4073,13 +4132,439 @@ fn mini_lyrics_position_name(position: crate::app::MiniLyricsPosition) -> &'stat
     }
 }
 
-fn ui_scale_name(scale: crate::app::UiScale) -> &'static str {
-    match scale {
-        crate::app::UiScale::Auto => "Auto",
-        crate::app::UiScale::S125 => "125%",
-        crate::app::UiScale::S150 => "150%",
-        crate::app::UiScale::S200 => "200%",
+// ui scale uses crate::scale::label via app.saved.ui_scale (Option<f32>)
+
+fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
+    let catalog = app.catalog();
+    let filter = app.library_filter.clone();
+    let active_tag = app.library_tag.clone();
+    let mut playlists: Vec<&Item> = Vec::new();
+    let mut albums: Vec<&Item> = Vec::new();
+    let mut artists: Vec<&Item> = Vec::new();
+    for item in catalog.iter() {
+        if !app.saved.sidebar.matches_item(item, &filter, None, active_tag.as_deref()) {
+            continue;
+        }
+        match ItemKind::of(item) {
+            ItemKind::Playlist => playlists.push(item),
+            ItemKind::Album => albums.push(item),
+            ItemKind::Artist => artists.push(item),
+        }
     }
+    app.saved.sidebar.sort_items(&mut playlists);
+    app.saved.sidebar.sort_items(&mut albums);
+    app.saved.sidebar.sort_items(&mut artists);
+    let total_playlists = catalog.iter().filter(|item| ItemKind::of(item) == ItemKind::Playlist).count();
+    let total_albums = catalog.iter().filter(|item| ItemKind::of(item) == ItemKind::Album).count();
+    let total_artists = catalog.iter().filter(|item| ItemKind::of(item) == ItemKind::Artist).count();
+
+    ui.add_space(6.0);
+    let stats = format!(
+        "{total_playlists} playlists · {total_albums} albums · {total_artists} artists · {} liked",
+        app.saved.liked.len()
+    );
+    let title_galley = fit(ui, "Library", display(44.0), theme::text(), 240.0, 1);
+    let stats_galley = fit(ui, &stats, sans(13.5), theme::muted(), (ui.available_width() - 320.0).max(120.0), 1);
+    let head_h = title_galley.size().y + HEADING_GAP + stats_galley.size().y;
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), head_h), Sense::hover());
+    ui.painter().galley(head.left_top(), title_galley, theme::text());
+    ui.painter().galley(pos2(head.left(), head.top() + display(44.0).size + HEADING_GAP), stats_galley, theme::muted());
+
+    // View toggle
+    let mut right = head.right();
+    let toggle_rect = Rect::from_min_size(pos2(right - 72.0, head.center().y - 18.0), vec2(72.0, 36.0));
+    ui.painter().rect_filled(toggle_rect, 18.0, theme::translucent(theme::glass(), 0.35));
+    for (view, symbol, hint, cxp) in [
+        (LibraryView::Grid, icon::SQUARES_FOUR, "Grid view", toggle_rect.left() + 18.0),
+        (LibraryView::List, icon::LIST_BULLETS, "List view", toggle_rect.right() - 18.0),
+    ] {
+        let active = app.saved.sidebar.library_view == view;
+        let slot = Rect::from_center_size(pos2(cxp, toggle_rect.center().y), Vec2::splat(30.0));
+        if active { ui.painter().circle_filled(slot.center(), 14.0, theme::translucent(theme::glass(), 0.65)); }
+        let tone = if active { theme::text() } else { theme::muted() };
+        if icon_button(ui, slot, Id::new(("lib-view", hint)), symbol, glyph(16.0), tone, hint).clicked() {
+            out.push(Action::LibraryView(view));
+        }
+    }
+    right = toggle_rect.left() - 10.0;
+
+    // Sort
+    let sort_label = app.saved.sidebar.library_sort.label();
+    let sort_galley = fit(ui, sort_label, medium(13.0), theme::text(), 140.0, 1);
+    let sort_w = sort_galley.size().x + 42.0;
+    let sort_rect = Rect::from_min_size(pos2(right - sort_w, head.center().y - 18.0), vec2(sort_w, 36.0));
+    let sort_btn = ui.interact(sort_rect, Id::new("lib-sort"), Sense::click());
+    let sort_hover = hover_of(ui, &sort_btn);
+    ui.painter().rect_filled(sort_rect, 18.0, theme::translucent(theme::glass(), 0.25 + 0.2 * sort_hover));
+    ui.painter().text(pos2(sort_rect.left()+18.0, sort_rect.center().y), Align2::CENTER_CENTER, icon::ARROWS_DOWN_UP, glyph(14.0), theme::muted().lerp_to_gamma(theme::text(), sort_hover));
+    ui.painter().galley(pos2(sort_rect.left()+30.0, sort_rect.center().y-sort_galley.size().y/2.0), sort_galley, theme::text());
+    describe(&sort_btn, "Sort library");
+    egui::Popup::menu(&sort_btn).gap(4.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
+        ui.set_width(MENU_WIDTH);
+        for option in LibrarySort::EVERY {
+            let active = app.saved.sidebar.library_sort == option;
+            if menu_row(ui, if active { icon::CHECK } else { "" }, glyph(15.0), theme::primary(), option.label()).clicked() {
+                out.push(Action::LibrarySort(option));
+                ui.close();
+            }
+        }
+    });
+    right = sort_rect.left() - 10.0;
+
+    // New folder
+    let nf_g = fit(ui, "New folder", medium(13.0), theme::text(), 110.0, 1);
+    let nf_w = nf_g.size().x + 42.0;
+    let nf_rect = Rect::from_min_size(pos2(right - nf_w, head.center().y - 18.0), vec2(nf_w, 36.0));
+    let nf_btn = ui.interact(nf_rect, Id::new("lib-new-folder"), Sense::click());
+    let nf_h = hover_of(ui, &nf_btn);
+    ui.painter().rect_filled(nf_rect, 18.0, theme::translucent(theme::glass(), 0.25 + 0.2 * nf_h));
+    ui.painter().text(pos2(nf_rect.left()+18.0, nf_rect.center().y), Align2::CENTER_CENTER, icon::FOLDER_SIMPLE_PLUS, glyph(15.0), theme::primary());
+    ui.painter().galley(pos2(nf_rect.left()+30.0, nf_rect.center().y-nf_g.size().y/2.0), nf_g, theme::text());
+    describe(&nf_btn, "New folder");
+    if nf_btn.clicked() { out.push(Action::OpenFolderEditor(None)); }
+
+    ui.add_space(16.0);
+    // Tabs
+    let (tabs_row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let mut tx = tabs_row.left();
+    let tabs: Vec<(LibraryTab, String)> = LibraryTab::EVERY.into_iter().map(|k| {
+        let badge = match k {
+            LibraryTab::All => None,
+            LibraryTab::Playlists => Some(total_playlists),
+            LibraryTab::Albums => Some(total_albums),
+            LibraryTab::Artists => Some(total_artists),
+            LibraryTab::Liked => Some(app.saved.liked.len()),
+            LibraryTab::Folders => Some(app.saved.sidebar.folders.len()),
+        };
+        let caption = match badge { Some(n) if n>0 => format!("{}  {n}", k.label()), _ => k.label().to_owned() };
+        (k, caption)
+    }).collect();
+    let galleys: Vec<_> = tabs.iter().map(|(_,c)| fit(ui,c,medium(13.5),theme::text(),170.0,1)).collect();
+    for ((kind, caption), galley) in tabs.iter().zip(galleys) {
+        let kind = *kind;
+        let active = app.library_tab == kind;
+        let pw = galley.size().x + 26.0;
+        let rect = Rect::from_min_size(pos2(tx, tabs_row.center().y-16.0), vec2(pw,32.0));
+        let resp = ui.interact(rect, Id::new(("lib-tab", caption)), Sense::click());
+        let hover = hover_of(ui, &resp);
+        let fill = if active { theme::primary_container() } else { theme::translucent(theme::glass(), 0.18 * hover) };
+        let ink = if active { theme::on_primary_container() } else { theme::muted().lerp_to_gamma(theme::text(), hover) };
+        ui.painter().rect_filled(rect, 16.0, fill);
+        centered_galley(ui, rect, galley, ink);
+        describe(&resp, caption);
+        if resp.clicked() { out.push(Action::LibraryTab(kind)); }
+        tx += pw + 6.0;
+    }
+
+    // Filter field
+    ui.add_space(10.0);
+    let (frow, _) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 36.0), Sense::hover());
+    ui.painter().rect_filled(frow, 18.0, theme::translucent(theme::glass(), 0.25));
+    ui.painter().text(pos2(frow.left()+16.0, frow.center().y), Align2::CENTER_CENTER, icon::MAGNIFYING_GLASS, glyph(14.0), theme::faint());
+    let input = Rect::from_min_max(pos2(frow.left()+32.0, frow.top()), pos2(frow.right()-28.0, frow.bottom()));
+    ui.scope_builder(UiBuilder::new().max_rect(input).layout(egui::Layout::left_to_right(Align::Center)), |ui| {
+        ui.add(egui::TextEdit::singleline(&mut app.library_filter).id(Id::new("library-filter")).frame(false).margin(Margin::ZERO).desired_width(input.width()).font(sans(13.5)).text_color(theme::text()).hint_text(RichText::new("Filter library...").color(theme::faint())));
+    });
+    if !app.library_filter.is_empty() {
+        let clear = Rect::from_center_size(pos2(frow.right()-14.0, frow.center().y), Vec2::splat(24.0));
+        if icon_button(ui, clear, Id::new("library-filter-clear"), icon::X, glyph(12.0), theme::muted(), "Clear filter").clicked() { app.library_filter.clear(); }
+    }
+
+    // Tag chips
+    let all_tags = app.saved.sidebar.all_tags();
+    if !all_tags.is_empty() && app.library_tab != LibraryTab::Liked {
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            let all_active = app.library_tag.is_none();
+            let (r, resp) = ui.allocate_exact_size(vec2(60.0, 26.0), Sense::click());
+            let fill = if all_active { theme::primary_container() } else { theme::translucent(theme::glass(), 0.2) };
+            ui.painter().rect_filled(r, 13.0, fill);
+            centered_galley(ui, r, fit(ui, "All tags", medium(12.0), if all_active { theme::on_primary_container() } else { theme::muted() }, 60.0, 1), if all_active { theme::on_primary_container() } else { theme::muted() });
+            if resp.clicked() { out.push(Action::LibraryTag(None)); }
+            for tag in &all_tags {
+                let selected = app.library_tag.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(tag));
+                let text = format!("#{tag}");
+                let g = fit(ui, &text, medium(12.0), theme::text(), 120.0, 1);
+                let w = g.size().x + 18.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                let fill = if selected { theme::primary_container() } else { theme::translucent(theme::glass(), 0.18 + 0.15*hover_of(ui,&resp)) };
+                ui.painter().rect_filled(r, 13.0, fill);
+                centered_galley(ui, r, g, if selected { theme::on_primary_container() } else { theme::muted() });
+                if resp.clicked() { out.push(Action::LibraryTag(if selected { None } else { Some(tag.clone()) })); }
+            }
+        });
+    }
+
+    ui.add_space(16.0);
+    match app.library_tab {
+        LibraryTab::All => {
+            let sections = [("Playlists", &playlists, LibraryTab::Playlists, "playlists"), ("Albums", &albums, LibraryTab::Albums, "albums"), ("Artists", &artists, LibraryTab::Artists, "artists")];
+            let mut any = false;
+            for (title, items, target, salt) in sections {
+                if items.is_empty() { continue; }
+                any = true;
+                ui.add_space(20.0);
+                let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+                label(ui, hr.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme::text(), 200.0);
+                label(ui, pos2(hr.left()+fit(ui,title,bold(20.0),theme::text(),200.0,1).size().x+10.0, hr.center().y+1.0), Align2::LEFT_CENTER, &items.len().to_string(), sans(13.0), theme::faint(), 40.0);
+                if items.len() > 12 && text_button(ui, hr.right_center(), Id::new(("lib-more",salt)), "See all").clicked() { out.push(Action::LibraryTab(target)); }
+                ui.add_space(8.0);
+                let preview = &items[..items.len().min(12)];
+                library_items_view(ui, app, preview, salt, out);
+            }
+            if !any {
+                let hint = if app.saved.account.is_some() { "Bookmark playlists, albums, or artists to save them here." } else { "Sign in to sync your library, or bookmark items locally." };
+                message(ui, icon::BOOKS, "No saved collections yet", hint);
+            }
+        }
+        LibraryTab::Playlists => library_items_or_empty(ui, app, &playlists, "tab-playlists", icon::PLAYLIST, "No playlists here", "Save playlists or adjust your filters.", out),
+        LibraryTab::Albums => library_items_or_empty(ui, app, &albums, "tab-albums", icon::VINYL_RECORD, "No albums here", "Save albums or adjust your filters.", out),
+        LibraryTab::Artists => library_items_or_empty(ui, app, &artists, "tab-artists", icon::MICROPHONE_STAGE, "No artists here", "Save artists or adjust your filters.", out),
+        LibraryTab::Liked => {
+            let q = filter.trim().to_ascii_lowercase();
+            let songs: Vec<Item> = app.saved.liked.iter().filter(|s| q.is_empty() || s.title.to_ascii_lowercase().contains(&q) || s.subtitle.to_ascii_lowercase().contains(&q)).cloned().collect();
+            if songs.is_empty() {
+                message(ui, icon::HEART, if app.saved.liked.is_empty() {"No liked songs yet"} else {"No matching liked songs"}, if app.saved.liked.is_empty() {"Tap the heart on any track to keep it here."} else {"Try another search word."});
+            } else {
+                let (bar,_) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                if pill(ui, bar.min, Id::new("lib-liked-play"), icon::PLAY, "Play", true).clicked() { out.push(Action::Play(songs.clone(), 0)); }
+                label(ui, pos2(bar.left()+124.0, bar.center().y), Align2::LEFT_CENTER, &format!("{} songs", songs.len()), sans(13.5), theme::muted(), 160.0);
+                ui.add_space(12.0);
+                let mut cx = Cx { art: &app.art, covers: &app.saved.covers, playing: app.now_playing().map_or("", |i| i.video_id.as_str()), paused: app.player.paused(), liked: &app.saved.liked, single: false, cover_shape: app.saved.cover_shape, loading_sections: Vec::new(), out };
+                for index in 0..songs.len() { track_row(ui, &mut cx, &songs, index, None, None); }
+            }
+        }
+        LibraryTab::Folders => {
+            library_folders_tab(app, ui, &catalog, &filter, active_tag.as_deref(), out);
+        }
+    }
+}
+
+fn library_items_or_empty(ui: &mut Ui, app: &App, items: &[&Item], salt: &str, symbol: &str, title: &str, hint: &str, out: &mut Vec<Action>) {
+    if items.is_empty() { message(ui, symbol, title, hint); } else { library_items_view(ui, app, items, salt, out); }
+}
+
+fn library_items_view(ui: &mut Ui, app: &App, items: &[&Item], salt: &str, out: &mut Vec<Action>) {
+    match app.saved.sidebar.library_view {
+        LibraryView::Grid => {
+            let (cols, card_w) = columns(ui.available_width(), CARD_MIN, CARD_GAP);
+            grid(ui, items.len(), cols, vec2(card_w, card_w + CARD_TEXT), vec2(CARD_GAP, 26.0), |ui, index, cell| {
+                library_card(ui, app, items[index], cell, Id::new(("lib-card", salt, index, &items[index].browse_id)), out);
+            });
+        }
+        LibraryView::List => {
+            for (index, item) in items.iter().copied().enumerate() {
+                library_row(ui, app, item, Id::new(("lib-row", salt, index, &item.browse_id)), out);
+            }
+        }
+    }
+}
+
+fn library_card(ui: &Ui, app: &App, item: &Item, rect: Rect, id: Id, out: &mut Vec<Action>) {
+    let response = ui.interact(rect, id, Sense::click());
+    let hover = hover_of(ui, &response);
+    let art = Rect::from_min_size(rect.min, Vec2::splat(rect.width()));
+    cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
+    if hover > 0.01 { ui.painter().rect_stroke(art, if item.is_artist { art.width()/2.0 } else { expressive::RADIUS_LG }, Stroke::new(2.0, theme::accent().gamma_multiply(0.45*hover)), StrokeKind::Inside); }
+    let title_top = art.bottom() + 10.0;
+    let title_g = fit(ui, &item.title, medium(14.0), theme::text(), rect.width(), 1);
+    ui.painter().galley(pos2(rect.left(), title_top), title_g, theme::text());
+    let sub = if item.subtitle.is_empty() { ItemKind::of(item).label().to_owned() } else { item.subtitle.clone() };
+    label(ui, pos2(rect.left(), title_top + 22.0), Align2::LEFT_TOP, &sub, sans(12.5), theme::muted(), rect.width());
+    describe(&response, &item.title);
+    if response.clicked() { out.push(Action::Go(Route::Browse(item.browse_id.clone()))); }
+    response.context_menu(|ui| { library_item_menu(ui, app, item, out); });
+}
+
+fn library_row(ui: &mut Ui, app: &App, item: &Item, id: Id, out: &mut Vec<Action>) {
+    let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::click());
+    let rect = slot.shrink2(vec2(4.0, 2.0));
+    let hover = hover_of(ui, &response);
+    ui.painter().rect_filled(rect, ROW_RADIUS, theme::translucent(theme::glass(), 0.28 * hover));
+    let art = Rect::from_min_size(pos2(rect.left()+8.0, rect.center().y-22.0), Vec2::splat(44.0));
+    cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
+    let left = art.right()+14.0;
+    let right_bound = rect.right() - 44.0;
+    let kind = ItemKind::of(item).label();
+    let sub = if item.subtitle.is_empty() || item.subtitle.eq_ignore_ascii_case(kind) { kind.to_owned() } else { format!("{kind} · {}", item.subtitle) };
+    label(ui, pos2(left, rect.center().y-9.0), Align2::LEFT_CENTER, &item.title, medium(14.0), theme::text(), (right_bound-left).max(40.0));
+    label(ui, pos2(left, rect.center().y+10.0), Align2::LEFT_CENTER, &sub, sans(12.5), theme::muted(), (right_bound-left).max(40.0));
+    let pinned = app.saved.sidebar.is_in_sidebar(&item.browse_id);
+    let pin_slot = Rect::from_center_size(pos2(rect.right()-22.0, rect.center().y), Vec2::splat(30.0));
+    if hover > 0.05 || pinned {
+        let (sym, tone, hint) = if pinned { (icon::PUSH_PIN, theme::primary(), "Remove from sidebar") } else { (icon::PUSH_PIN_SLASH, theme::muted(), "Add to sidebar") };
+        if icon_button(ui, pin_slot, id.with("pin"), sym, glyph(14.0), tone, hint).clicked() { out.push(Action::ToggleSidebarPin(item.clone())); }
+    }
+    describe(&response, &item.title);
+    if response.clicked() { out.push(Action::Go(Route::Browse(item.browse_id.clone()))); }
+    response.context_menu(|ui| { library_item_menu(ui, app, item, out); });
+}
+
+fn library_item_menu(ui: &mut Ui, app: &App, item: &Item, out: &mut Vec<Action>) {
+    ui.set_width(MENU_WIDTH);
+    if menu_row(ui, icon::PLAY, glyph(15.0), theme::muted(), "Play").clicked() { out.push(Action::Go(Route::Browse(item.browse_id.clone()))); ui.close(); }
+    let in_sidebar = app.saved.sidebar.is_in_sidebar(&item.browse_id);
+    if menu_row(ui, if in_sidebar { icon::PUSH_PIN_SLASH } else { icon::PUSH_PIN }, glyph(15.0), theme::muted(), if in_sidebar { "Remove from sidebar" } else { "Add to sidebar" }).clicked() { out.push(Action::ToggleSidebarPin(item.clone())); ui.close(); }
+    menu_divider(ui);
+    for folder in &app.saved.sidebar.folders {
+        if menu_row(ui, icon::FOLDER, glyph(15.0), theme::muted(), &format!("Add to {}", folder.name)).clicked() { out.push(Action::AddToFolder(folder.id.clone(), item.clone())); ui.close(); }
+    }
+    menu_divider(ui);
+    if menu_row(ui, icon::TAG, glyph(15.0), theme::muted(), "Edit tags").clicked() { out.push(Action::OpenTagEditor(item.clone())); ui.close(); }
+}
+
+fn library_folders_tab(app: &App, ui: &mut Ui, catalog: &Arc<Catalog>, filter: &str, active_tag: Option<&str>, out: &mut Vec<Action>) {
+    if let Some(folder_id) = app.library_folder.clone() {
+        if let Some(folder) = app.saved.sidebar.folder(&folder_id).cloned() {
+            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+            if text_button(ui, pos2(bar.left()+90.0, bar.center().y), Id::new("folder-back"), "All folders").clicked() { out.push(Action::LibraryFolder(None)); }
+            ui.add_space(8.0);
+            let (fhead,_) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+            let tint = folder_color(folder.color);
+            let badge = Rect::from_min_size(pos2(fhead.left(), fhead.center().y-24.0), Vec2::splat(48.0));
+            ui.painter().rect_filled(badge, expressive::RADIUS_SM, tint.gamma_multiply(0.16));
+            ui.painter().text(badge.center(), Align2::CENTER_CENTER, icon::FOLDER_OPEN, solid(24.0), tint);
+            label(ui, pos2(badge.right()+14.0, fhead.center().y-8.0), Align2::LEFT_CENTER, &folder.name, bold(22.0), theme::text(), (fhead.width()-280.0).max(120.0));
+            label(ui, pos2(badge.right()+14.0, fhead.center().y+13.0), Align2::LEFT_CENTER, &format!("{} items", folder.items.len()), sans(13.0), theme::muted(), 180.0);
+            let del = Rect::from_center_size(pos2(fhead.right()-18.0, fhead.center().y), Vec2::splat(34.0));
+            if icon_button(ui, del, Id::new("folder-del"), icon::TRASH, glyph(16.0), theme::muted(), "Delete folder").clicked() { out.push(Action::DeleteFolder(folder.id.clone())); }
+            let edit = Rect::from_center_size(pos2(del.left()-20.0, fhead.center().y), Vec2::splat(34.0));
+            if icon_button(ui, edit, Id::new("folder-edit"), icon::PENCIL_SIMPLE, glyph(16.0), theme::muted(), "Rename / color").clicked() { out.push(Action::OpenFolderEditor(Some(folder.id.clone()))); }
+            ui.add_space(12.0);
+            let mut items: Vec<&Item> = folder.items.iter().filter_map(|id| app.saved.sidebar.resolve(id, catalog.as_ref())).filter(|item| app.saved.sidebar.matches_item(item, filter, None, active_tag)).collect();
+            app.saved.sidebar.sort_items(&mut items);
+            if items.is_empty() { message(ui, icon::FOLDER_SIMPLE, "This folder is empty", "Add items from Library or sidebar context menu."); }
+            else { library_items_view(ui, app, &items, &folder.id, out); }
+            return;
+        }
+    }
+    if app.saved.sidebar.folders.is_empty() {
+        message(ui, icon::FOLDER_SIMPLE_PLUS, "No folders yet", "Create folders to organize playlists, albums and artists.");
+        return;
+    }
+    let folders = app.saved.sidebar.folders.clone();
+    let (cols, tile_w) = columns(ui.available_width(), 240.0, 16.0);
+    grid(ui, folders.len(), cols, vec2(tile_w, 72.0), vec2(16.0, 14.0), |ui, index, cell| {
+        let folder = &folders[index];
+        let resp = quick_tile(ui, cell, Id::new(("folder-tile",&folder.id)), icon::FOLDER_SIMPLE, folder_color(folder.color), &folder.name, &format!("{} items", folder.items.len()));
+        if resp.clicked() { out.push(Action::LibraryFolder(Some(folder.id.clone()))); }
+        resp.context_menu(|ui| { folder_menu(ui, folder, out); });
+    });
+}
+
+fn quick_tile(ui: &Ui, rect: Rect, id: Id, symbol: &str, tint: Color32, title: &str, subtitle: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    let hover = hover_of(ui, &response);
+    ui.painter().rect_filled(rect, expressive::RADIUS_MD, theme::translucent(theme::glass(), 0.22 + 0.18*hover));
+    ui.painter().rect_stroke(rect, expressive::RADIUS_MD, Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.4 + 0.3*hover)), StrokeKind::Inside);
+    let badge = Rect::from_min_size(pos2(rect.left()+12.0, rect.center().y-20.0), Vec2::splat(40.0));
+    ui.painter().rect_filled(badge, expressive::RADIUS_SM, tint.gamma_multiply(0.16));
+    ui.painter().text(badge.center(), Align2::CENTER_CENTER, symbol, solid(19.0), tint);
+    let left = badge.right()+12.0; let width = (rect.right()-left-14.0).max(40.0);
+    label(ui, pos2(left, rect.center().y-9.0), Align2::LEFT_CENTER, title, medium(14.0), theme::text(), width);
+    label(ui, pos2(left, rect.center().y+9.0), Align2::LEFT_CENTER, subtitle, sans(12.5), theme::muted(), width);
+    describe(&response, title);
+    response
+}
+
+fn folder_menu(ui: &mut Ui, folder: &crate::library::Folder, out: &mut Vec<Action>) {
+    ui.set_width(MENU_WIDTH);
+    if menu_row(ui, icon::FOLDER_OPEN, glyph(15.0), theme::muted(), "Open in Library").clicked() { out.push(Action::LibraryFolder(Some(folder.id.clone()))); out.push(Action::Go(Route::Library)); ui.close(); }
+    if menu_row(ui, icon::PENCIL_SIMPLE, glyph(15.0), theme::muted(), "Rename / color").clicked() { out.push(Action::OpenFolderEditor(Some(folder.id.clone()))); ui.close(); }
+    menu_divider(ui);
+    if menu_row(ui, icon::TRASH, glyph(15.0), theme::muted(), "Delete folder").clicked() { out.push(Action::DeleteFolder(folder.id.clone())); ui.close(); }
+}
+
+fn color_swatches(ui: &mut Ui, width: f32, selected: u8, id: Id) -> Option<u8> {
+    let (row, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    let mut picked = None;
+    for i in 0..FOLDER_COLORS as u8 {
+        let center = pos2(row.left() + 16.0 + i as f32 * 34.0, row.center().y);
+        let rect = Rect::from_center_size(center, Vec2::splat(26.0));
+        let resp = ui.interact(rect, id.with(i), Sense::click());
+        let color = folder_color(i);
+        ui.painter().circle_filled(center, 11.0, color);
+        if selected % FOLDER_COLORS as u8 == i { ui.painter().circle_stroke(center, 14.0, Stroke::new(2.0_f32, theme::text())); }
+        if resp.clicked() { picked = Some(i); }
+    }
+    picked
+}
+
+fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let Some(editor) = &mut app.folder_editor else { return };
+    let frame = Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.5))).corner_radius(expressive::RADIUS_XL).inner_margin(Margin::same(24));
+    let title = if editor.id.is_some() { "Edit folder" } else { "New folder" };
+    let modal = egui::Modal::new(Id::new("folder-dialog")).frame(frame).backdrop_color(shade(0.55)).show(ctx, |ui| {
+        ui.set_width(360.0);
+        let width = ui.available_width();
+        let (head, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+        label(ui, head.left_center(), Align2::LEFT_CENTER, title, bold(20.0), theme::text(), width-40.0);
+        let closed = icon_button(ui, Rect::from_center_size(pos2(head.right()-14.0, head.center().y), Vec2::splat(30.0)), Id::new("folder-close"), icon::X, glyph(15.0), theme::muted(), "Close").clicked();
+        ui.add_space(12.0);
+        let (field,_) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        ui.painter().rect_filled(field, 10.0, theme::translucent(theme::glass(), 0.25));
+        let resp = ui.scope_builder(UiBuilder::new().max_rect(field.shrink2(vec2(12.0,0.0))).layout(egui::Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut editor.name).id(Id::new("folder-name-input")).frame(false).margin(Margin::ZERO).desired_width(field.width()-24.0).font(sans(14.0)).text_color(theme::text()).hint_text(RichText::new("Folder name").color(theme::faint())))
+        }).inner;
+        if std::mem::take(&mut editor.focus) { resp.request_focus(); }
+        let submitted = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        ui.add_space(14.0);
+        eyebrow(ui, "Color", 0.0);
+        if let Some(color) = color_swatches(ui, width, editor.color, Id::new("folder-dialog-color")) { editor.color = color; }
+        ui.add_space(16.0);
+        let (actions,_) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+        let save = pill(ui, actions.min, Id::new("folder-save"), icon::CHECK, "Save", true);
+        let cancel = pill(ui, pos2(save.rect.right()+10.0, actions.top()), Id::new("folder-cancel"), icon::X, "Cancel", false);
+        (closed || cancel.clicked(), save.clicked() || submitted)
+    });
+    let (closed, saved) = modal.inner;
+    if saved { out.push(Action::SaveFolder { id: editor.id.clone(), name: editor.name.clone(), color: editor.color }); }
+    else if closed || modal.should_close() { out.push(Action::CloseFolderEditor); }
+}
+
+fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let Some(editor) = &mut app.tag_editor else { return };
+    let browse_id = editor.item.browse_id.clone();
+    let title = editor.item.title.clone();
+    let current_tags = app.saved.sidebar.tags_of(&browse_id).to_vec();
+    let suggestions: Vec<String> = app.saved.sidebar.all_tags().into_iter().filter(|t| !current_tags.iter().any(|e| e.eq_ignore_ascii_case(t))).collect();
+    let frame = Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.5))).corner_radius(expressive::RADIUS_XL).inner_margin(Margin::same(24));
+    let modal = egui::Modal::new(Id::new("tag-dialog")).frame(frame).backdrop_color(shade(0.55)).show(ctx, |ui| {
+        ui.set_width(380.0); let width = ui.available_width();
+        let (head,_) = ui.allocate_exact_size(vec2(width,34.0), Sense::hover());
+        label(ui, head.left_center(), Align2::LEFT_CENTER, "Tags", bold(20.0), theme::text(), width-40.0);
+        let closed = icon_button(ui, Rect::from_center_size(pos2(head.right()-14.0, head.center().y), Vec2::splat(30.0)), Id::new("tag-close"), icon::X, glyph(15.0), theme::muted(), "Close").clicked();
+        paragraph(ui, &title, sans(13.0), theme::muted(), 1);
+        ui.add_space(12.0);
+        let (row,_) = ui.allocate_exact_size(vec2(width,38.0), Sense::hover());
+        let field = Rect::from_min_max(row.min, pos2(row.right()-74.0,row.bottom()));
+        ui.painter().rect_filled(field, 10.0, theme::translucent(theme::glass(),0.25));
+        let resp = ui.scope_builder(UiBuilder::new().max_rect(field.shrink2(vec2(12.0,0.0))).layout(egui::Layout::left_to_right(Align::Center)), |ui| {
+            ui.add(egui::TextEdit::singleline(&mut editor.draft).id(Id::new("tag-input")).frame(false).margin(Margin::ZERO).desired_width(field.width()-24.0).font(sans(13.5)).text_color(theme::text()).hint_text(RichText::new("Add a tag").color(theme::faint())))
+        }).inner;
+        if std::mem::take(&mut editor.focus) { resp.request_focus(); }
+        let add_rect = Rect::from_min_max(pos2(field.right()+8.0,row.top()), row.max);
+        let add = ui.interact(add_rect, Id::new("tag-add"), Sense::click());
+        ui.painter().rect_filled(add_rect, 10.0, theme::primary_container());
+        centered_galley(ui, add_rect, fit(ui,"Add", medium(13.0), theme::on_primary_container(), 60.0,1), theme::on_primary_container());
+        let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        let has = !editor.draft.trim().is_empty();
+        if (add.clicked() || enter) && has { out.push(Action::AddTag(browse_id.clone(), editor.draft.clone())); }
+        if !current_tags.is_empty() {
+            ui.add_space(12.0); eyebrow(ui, "Applied tags", 0.0);
+            ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(6.0,6.0);
+                for tag in &current_tags { let text = format!("#{tag}  ×"); let g = fit(ui,&text,medium(12.0),theme::on_primary_container(),140.0,1); let (r, rr)=ui.allocate_exact_size(vec2(g.size().x+18.0,26.0), Sense::click()); ui.painter().rect_filled(r,13.0, theme::primary_container()); centered_galley(ui,r,g,theme::on_primary_container()); if rr.clicked(){ out.push(Action::RemoveTag(browse_id.clone(), tag.clone())); } }
+            });
+        }
+        if !suggestions.is_empty() {
+            ui.add_space(10.0); eyebrow(ui, "Quick add", 0.0);
+            ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing = vec2(6.0,6.0);
+                for tag in suggestions.iter().take(12) { let text=format!("+ #{tag}"); let g=fit(ui,&text,sans(12.0),theme::muted(),130.0,1); let (r,rr)=ui.allocate_exact_size(vec2(g.size().x+16.0,24.0),Sense::click()); ui.painter().rect_filled(r,12.0, theme::translucent(theme::glass(),0.25+0.15*hover_of(ui,&rr))); centered_galley(ui,r,g,theme::muted()); if rr.clicked(){ out.push(Action::AddTag(browse_id.clone(), tag.clone())); } }
+            });
+        }
+        closed
+    });
+    if modal.inner || modal.should_close() { out.push(Action::CloseTagEditor); }
 }
 
 fn settings(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
@@ -4160,117 +4645,460 @@ fn sidebar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     let area = ui.max_rect();
     ui.painter()
         .vline(area.right() - 0.5, area.y_range(), Stroke::new(1.0_f32, veil(0.06)));
-    let (brand, _) = ui.allocate_exact_size(vec2(area.width(), 76.0), Sense::hover());
-    let center = pos2(brand.left() + 37.0, brand.center().y + 3.0);
-    mark(ui, center, 12.0);
-    ui.painter().text(
-        pos2(center.x + 22.0, center.y),
-        Align2::LEFT_CENTER,
-        APP_NAME,
-        display(29.0),
-        theme::text(),
-    );
 
-    let count = |items: &[Item]| if items.is_empty() { String::new() } else { items.len().to_string() };
-    let links = [
-        (icon::HOUSE, "Home", Route::Home, String::new()),
-        (icon::HEART, "Liked songs", Route::Liked, count(&app.saved.liked)),
-        (
-            icon::CLOCK_COUNTER_CLOCKWISE,
-            "Recently played",
-            Route::Recent,
-            count(&app.saved.recent),
-        ),
-    ];
-    for (symbol, text, route, trailing) in links {
-        if nav_item(ui, symbol, text, *app.route() == route, &trailing).clicked() {
-            out.push(Action::Go(route));
+    // resize handle on right edge
+    let edge = Rect::from_min_max(pos2(area.right() - 4.0, area.top()), pos2(area.right() + 2.0, area.bottom()));
+    let edge_resp = ui.interact(edge, Id::new("sidebar-resize"), Sense::drag());
+    if edge_resp.dragged() {
+        if let Some(pos) = ui.ctx().pointer_interact_pos() {
+            let new_w = (pos.x - area.left()).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+            out.push(Action::SidebarWidth(new_w));
         }
     }
-    if nav_item(ui, icon::MAGNIFYING_GLASS, "Search", matches!(app.route(), Route::Search(_)), "").clicked() {
-        out.push(Action::FocusSearch);
+    if edge_resp.hovered() || edge_resp.dragged() {
+        ui.painter().vline(area.right() - 0.5, area.y_range(), Stroke::new(2.0_f32, theme::accent().gamma_multiply(0.5)));
     }
-    ui.add_space(18.0);
-    eyebrow(ui, "Library", 26.0);
+
+    let collapsed = app.saved.sidebar.collapsed;
+    let (brand, _) = ui.allocate_exact_size(vec2(area.width(), 64.0), Sense::hover());
+    let center = pos2(brand.left() + if collapsed { area.width() / 2.0 } else { 28.0 }, brand.center().y + 2.0);
+    mark(ui, center, 11.0);
+    if !collapsed {
+        ui.painter().text(pos2(center.x + 18.0, center.y), Align2::LEFT_CENTER, APP_NAME, display(26.0), theme::text());
+        let collapse_rect = Rect::from_center_size(pos2(brand.right() - 22.0, brand.center().y), Vec2::splat(30.0));
+        if icon_button(ui, collapse_rect, Id::new("sidebar-collapse"), icon::SIDEBAR_SIMPLE, glyph(16.0), theme::muted(), "Collapse sidebar").clicked() {
+            out.push(Action::SidebarCollapsed(true));
+        }
+    } else {
+        let expand_rect = Rect::from_center_size(pos2(area.center().x, brand.bottom() - 2.0), Vec2::splat(28.0));
+        if icon_button(ui, expand_rect, Id::new("sidebar-expand"), icon::SIDEBAR_SIMPLE, glyph(15.0), theme::muted(), "Expand sidebar").clicked() {
+            out.push(Action::SidebarCollapsed(false));
+        }
+    }
+
     let foot = Rect::from_min_max(pos2(area.left(), area.bottom() - ACCOUNT_HEIGHT), area.max);
     account(app, ui, foot, out);
     let lift = if app.update.is_some() { UPDATE_HEIGHT } else { 0.0 };
     let offer = Rect::from_min_max(pos2(area.left(), foot.top() - lift), foot.right_top());
     update_offer(app, ui, offer, out);
-    let pinned = &app.saved.pinned;
-    let own: Vec<&Item> = app
-        .library
-        .iter()
-        .filter(|item| !pinned.iter().any(|saved| saved.browse_id == item.browse_id))
-        .collect();
-    let height = (offer.top() - ui.cursor().top()).max(0.0);
+    let content_bottom = offer.top();
+    let height = (content_bottom - ui.cursor().top()).max(0.0);
+
+    if collapsed {
+        sidebar_collapsed(app, ui, height, out);
+        return;
+    }
+
     egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
-        if pinned.is_empty() && own.is_empty() {
-            Frame::new().inner_margin(Margin::symmetric(26, 4)).show(ui, |ui| {
-                paragraph(
-                    ui,
-                    "Save an album, playlist or artist and it stays here.",
-                    sans(13.0),
-                    theme::faint(),
-                    3,
-                );
-            });
-            return;
-        }
-        if !pinned.is_empty() {
-            eyebrow(ui, "Pinned playlists", 26.0);
-            for item in pinned {
-                sidebar_library_item(app, ui, item, out);
-            }
-            ui.add_space(6.0);
-        }
-        if !own.is_empty() {
-            eyebrow(ui, "Library", 26.0);
-            for item in own {
-                sidebar_library_item(app, ui, item, out);
+        let count = |items: &[Item]| if items.is_empty() { String::new() } else { items.len().to_string() };
+        let links = [
+            (icon::HOUSE, "Home", Route::Home, String::new()),
+            (icon::HEART, "Liked songs", Route::Liked, count(&app.saved.liked)),
+            (icon::CLOCK_COUNTER_CLOCKWISE, "Recently played", Route::Recent, count(&app.saved.recent)),
+            (icon::BOOKS, "Library", Route::Library, String::new()),
+        ];
+        for (symbol, text, route, trailing) in links {
+            if nav_item(ui, symbol, text, *app.route() == route, &trailing).clicked() {
+                out.push(Action::Go(route));
             }
         }
+        if nav_item(ui, icon::MAGNIFYING_GLASS, "Search", matches!(app.route(), Route::Search(_)), "").clicked() {
+            out.push(Action::FocusSearch);
+        }
+
+        ui.add_space(12.0);
+        sidebar_library_section(app, ui, out);
         ui.add_space(12.0);
     });
 }
 
-fn sidebar_library_item(app: &App, ui: &mut Ui, item: &Item, out: &mut Vec<Action>) {
-    let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    let rect = slot.shrink2(vec2(12.0, 1.0));
-    let active = matches!(app.route(), Route::Browse(id) if *id == item.browse_id);
-    let hover = hover_of(ui, &response);
-    let fill = if active {
-        theme::secondary_container()
+fn sidebar_collapsed(app: &App, ui: &mut Ui, height: f32, out: &mut Vec<Action>) {
+    egui::ScrollArea::vertical().max_height(height).auto_shrink(false).show(ui, |ui| {
+        let links: [(&str, &str, Route); 5] = [
+            (icon::HOUSE, "Home", Route::Home),
+            (icon::HEART, "Liked songs", Route::Liked),
+            (icon::CLOCK_COUNTER_CLOCKWISE, "Recently played", Route::Recent),
+            (icon::BOOKS, "Library", Route::Library),
+            (icon::MAGNIFYING_GLASS, "Search", Route::Search(String::new())),
+        ];
+        for (symbol, tip, route) in links {
+            let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            let rect = Rect::from_center_size(slot.center(), Vec2::splat(38.0));
+            let active = match &route {
+                Route::Search(_) => matches!(app.route(), Route::Search(_)),
+                r => *app.route() == *r,
+            };
+            let hover = hover_of(ui, &response);
+            let fill = if active { theme::secondary_container() } else { theme::translucent(theme::glass(), 0.35 * hover) };
+            ui.painter().rect_filled(rect, expressive::RADIUS_MD, fill);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, glyph(18.0), if active { theme::primary() } else { theme::muted() });
+            describe(&response, tip);
+            if response.clicked() {
+                match route {
+                    Route::Search(_) => out.push(Action::FocusSearch),
+                    r => out.push(Action::Go(r)),
+                }
+            }
+        }
+        ui.add_space(8.0);
+        ui.painter().hline(ui.max_rect().x_range().shrink(16.0), ui.cursor().top(), Stroke::new(1.0_f32, veil(0.06)));
+        ui.add_space(8.0);
+        let catalog = app.catalog();
+        let slots = app.saved.sidebar.visible_slots(catalog.as_ref(), "", app.sidebar_kind);
+        for slot in slots.iter().take(20) {
+            let browse_id = match slot {
+                SidebarSlot::RootItem { browse_id, .. } | SidebarSlot::FolderItem { browse_id, .. } => browse_id.as_str(),
+                SidebarSlot::Folder { .. } => continue,
+            };
+            let Some(item) = app.saved.sidebar.resolve(browse_id, catalog.as_ref()) else { continue };
+            let (s, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+            let art = Rect::from_center_size(s.center(), Vec2::splat(34.0));
+            let active = matches!(app.route(), Route::Browse(id) if id == browse_id);
+            if active || hover_of(ui, &response) > 0.01 {
+                ui.painter().rect_filled(art.expand(2.0), expressive::RADIUS_SM, theme::translucent(theme::glass(), 0.4));
+            }
+            cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
+            describe(&response, &item.title);
+            if response.clicked() {
+                out.push(Action::Go(Route::Browse(item.browse_id.clone())));
+            }
+        }
+    });
+}
+
+
+fn sidebar_drop_target(
+    slots: &[SidebarSlot],
+    rects: &[Rect],
+    from: usize,
+    pointer_y: f32,
+) -> (crate::library::DropTarget, Option<(f32, bool)>, Option<usize>) {
+    let dragging_folder = slots[from].is_folder();
+    if !dragging_folder {
+        for (index, slot) in slots.iter().enumerate() {
+            if let SidebarSlot::Folder { folder_id, .. } = slot {
+                let rect = rects[index];
+                let pad = rect.height() * 0.22;
+                if pointer_y >= rect.top() + pad && pointer_y <= rect.bottom() - pad {
+                    return (crate::library::DropTarget::IntoFolder(folder_id.clone()), None, Some(index));
+                }
+            }
+        }
+    }
+    let gap = rects.iter().position(|rect| pointer_y < rect.center().y).unwrap_or(slots.len());
+    let line_y = if gap == 0 {
+        rects[0].top()
+    } else if gap == slots.len() {
+        rects[slots.len() - 1].bottom()
     } else {
-        theme::translucent(theme::glass(), 0.35 * hover)
+        (rects[gap - 1].bottom() + rects[gap].top()) / 2.0
     };
+    if !dragging_folder {
+        if let Some(SidebarSlot::FolderItem { folder_id, item_index, .. }) = slots.get(gap) {
+            return (crate::library::DropTarget::InFolder(folder_id.clone(), *item_index), Some((line_y, true)), None);
+        }
+        if gap > 0 {
+            if let SidebarSlot::FolderItem { folder_id, item_index, .. } = &slots[gap - 1] {
+                if pointer_y <= rects[gap - 1].bottom() - 2.0 {
+                    return (crate::library::DropTarget::InFolder(folder_id.clone(), item_index + 1), Some((line_y, true)), None);
+                }
+            }
+        }
+    }
+    let next_root = slots[gap..].iter().enumerate().find_map(|(offset, slot)| match slot {
+        SidebarSlot::Folder { root_index, .. } | SidebarSlot::RootItem { root_index, .. } => Some((gap + offset, *root_index)),
+        SidebarSlot::FolderItem { .. } => None,
+    });
+    let dest = next_root.map(|(_, root)| root).unwrap_or_else(|| {
+        slots[..gap]
+            .iter()
+            .rev()
+            .find_map(|slot| match slot {
+                SidebarSlot::Folder { root_index, .. } | SidebarSlot::RootItem { root_index, .. } => Some(*root_index + 1),
+                SidebarSlot::FolderItem { .. } => None,
+            })
+            .unwrap_or(0)
+    });
+    let root_line_y = if dragging_folder && matches!(slots.get(gap), Some(SidebarSlot::FolderItem { .. })) {
+        match next_root {
+            Some((slot_idx, _)) => (rects[slot_idx - 1].bottom() + rects[slot_idx].top()) / 2.0,
+            None => rects[slots.len() - 1].bottom(),
+        }
+    } else {
+        line_y
+    };
+    (crate::library::DropTarget::Root(dest), Some((root_line_y, false)), None)
+}
+
+fn sidebar_library_section(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.add_space(18.0);
+        ui.label(RichText::new("Library").font(sans(12.0)).color(theme::faint()));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(10.0);
+            let search = icon_button(ui, Rect::from_center_size(ui.cursor().min + vec2(-10.0, 8.0), Vec2::splat(28.0)), Id::new("sb-search"), icon::MAGNIFYING_GLASS, glyph(14.0), if app.sidebar_search_open { theme::primary() } else { theme::muted() }, "Search library");
+            if search.clicked() { out.push(Action::SidebarToggleSearch); }
+            let add = icon_button(ui, Rect::from_center_size(ui.cursor().min + vec2(-42.0, 8.0), Vec2::splat(28.0)), Id::new("sb-add-folder"), icon::FOLDER_PLUS, glyph(14.0), theme::muted(), "New folder");
+            if add.clicked() { out.push(Action::OpenFolderEditor(None)); }
+        });
+    });
+    ui.add_space(4.0);
+
+    if app.sidebar_search_open {
+        Frame::new().inner_margin(Margin::symmetric(12, 2)).show(ui, |ui| {
+            let mut filter = app.sidebar_filter.clone();
+            let resp = ui.add(egui::TextEdit::singleline(&mut filter).frame(false).desired_width(ui.available_width()).font(sans(13.0)).hint_text(RichText::new("Filter library").color(theme::faint())).text_color(theme::text()));
+            if resp.changed() { out.push(Action::SidebarFilterChanged(filter.clone())); }
+            if app.sidebar_search_focus { resp.request_focus(); }
+            ui.painter().hline(ui.max_rect().x_range(), ui.min_rect().bottom() + 2.0, Stroke::new(1.0_f32, veil(0.08)));
+        });
+        ui.add_space(6.0);
+    }
+
+    if app.saved.sidebar.show_filters {
+        Frame::new().inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (label_txt, kind) in [("All", None), ("Playlists", Some(ItemKind::Playlist)), ("Albums", Some(ItemKind::Album)), ("Artists", Some(ItemKind::Artist))] {
+                    let active = app.sidebar_kind == kind;
+                    let (r, resp) = ui.allocate_exact_size(vec2(0.0, 24.0), Sense::click());
+                    let text_g = fit(ui, label_txt, sans(11.5), if active { theme::on_primary_container() } else { theme::muted() }, 80.0, 1);
+                    let w = text_g.size().x + 16.0;
+                    let rect = Rect::from_min_size(r.min, vec2(w, 24.0));
+                    let resp = ui.interact(rect, resp.id, Sense::click());
+                    ui.painter().rect_filled(rect, 12.0, if active { theme::primary_container() } else { theme::translucent(theme::glass(), 0.2 + 0.2 * hover_of(ui, &resp)) });
+                    ui.painter().galley(pos2(rect.center().x - text_g.size().x / 2.0, rect.center().y - text_g.size().y / 2.0), text_g, if active { theme::on_primary_container() } else { theme::muted() });
+                    if resp.clicked() { out.push(Action::SidebarKindFilter(kind)); }
+                    ui.add_space(w + 4.0);
+                }
+            });
+        });
+        ui.add_space(6.0);
+    }
+
+    let catalog = app.catalog();
+    let slots = app.saved.sidebar.visible_slots(catalog.as_ref(), &app.sidebar_filter, app.sidebar_kind);
+    let filtering = !app.sidebar_filter.trim().is_empty() || app.sidebar_kind.is_some();
+    if slots.is_empty() {
+        Frame::new().inner_margin(Margin::symmetric(20, 8)).show(ui, |ui| {
+            paragraph(ui, "Save an album, playlist or artist and it stays here.", sans(13.0), theme::faint(), 3);
+        });
+        return;
+    }
+
+    let can_drag = !filtering;
+    let grab_id = Id::new("sidebar-drag-grab");
+    let rows: Vec<(Rect, Response, SidebarSlot)> = slots.iter().map(|slot| {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), if can_drag { Sense::click_and_drag() } else { Sense::click() });
+        (r, resp, slot.clone())
+    }).collect();
+    let rects: Vec<Rect> = rows.iter().map(|(r,_,_)| *r).collect();
+    let pointer = ui.ctx().pointer_interact_pos();
+
+    let carried = if can_drag { rows.iter().position(|(_, resp, _)| resp.dragged() || resp.drag_stopped()) } else { None };
+    if let (Some((rect, resp, _)), Some(pointer)) = (rows.iter().find(|(_,r,_)| r.drag_started()), pointer) {
+        ui.data_mut(|d| d.insert_temp(grab_id, pointer.y - rect.top()));
+        let _ = resp;
+    }
+    let held = ui.data(|d| d.get_temp::<f32>(grab_id)).unwrap_or(ROW_HEIGHT / 2.0);
+    let drag = carried.zip(pointer).map(|(from, pointer)| {
+        let lifted_top = pointer.y - held;
+        let lifted_mid = lifted_top + rects[from].height() / 2.0;
+        let (target, line, folder_hit) = sidebar_drop_target(&slots, &rects, from, lifted_mid);
+        (from, lifted_top, target, line, folder_hit)
+    });
+
+    let drop_folder = drag.as_ref().and_then(|(_,_,_,_,hit)| *hit);
+    for (index, (slot_rect, response, slot)) in rows.iter().enumerate() {
+        let is_dragged = drag.as_ref().is_some_and(|(from,..)| *from == index);
+        let rect = slot_rect.shrink2(vec2(12.0, 1.0));
+        let hover = if drag.is_some() { 0.0 } else { hover_of(ui, response) };
+        if is_dragged {
+            ui.painter().rect_filled(rect, ROW_RADIUS, theme::translucent(theme::glass(), 0.12));
+        } else {
+            match slot {
+                SidebarSlot::Folder { folder_id, .. } => {
+                    if let Some(folder) = app.saved.sidebar.folder(folder_id) {
+                        let highlight = drop_folder == Some(index);
+                        sidebar_folder_row_paint(ui, rect, folder, hover, highlight);
+                        describe(response, &folder.name);
+                        if response.clicked() { out.push(Action::ToggleFolder(folder.id.clone())); }
+                        response.context_menu(|ui| { sidebar_folder_menu(ui, folder, slot, out); });
+                    }
+                }
+                SidebarSlot::RootItem { browse_id, .. } | SidebarSlot::FolderItem { browse_id, .. } => {
+                    if let Some(item) = app.saved.sidebar.resolve(browse_id, catalog.as_ref()) {
+                        let active = matches!(app.route(), Route::Browse(id) if id == browse_id);
+                        let indented = matches!(slot, SidebarSlot::FolderItem { .. });
+                        let draw_rect = if indented { Rect::from_min_max(pos2(rect.left()+14.0, rect.top()), rect.max) } else { rect };
+                        sidebar_item_paint(ui, app, draw_rect, item, active, hover, indented);
+                        describe(response, &item.title);
+                        if response.clicked() { out.push(Action::Go(Route::Browse(item.browse_id.clone()))); }
+                        response.context_menu(|ui| { sidebar_item_menu_full(ui, app, item, slot, out); });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((from, lifted_top, target, line, _)) = drag {
+        if let Some((y, inside)) = line {
+            let x0 = rects[0].left() + 18.0;
+            let x1 = rects[0].right() - 18.0;
+            ui.painter().hline(x0..=x1, y, Stroke::new(2.0_f32, theme::primary()));
+            ui.painter().circle_filled(pos2(x0, y), 3.5, theme::primary());
+            if inside { ui.painter().text(pos2(x1, y-10.0), Align2::RIGHT_BOTTOM, "into folder", sans(10.5), theme::primary()); }
+        }
+        let ghost_rect = Rect::from_min_size(pos2(rects[from].left(), lifted_top), rects[from].size()).shrink2(vec2(12.0,1.0));
+        ui.painter().rect_filled(ghost_rect, ROW_RADIUS, theme::panel().lerp_to_gamma(theme::primary_container(), 0.35));
+        ui.painter().rect_stroke(ghost_rect, ROW_RADIUS, Stroke::new(1.0_f32, theme::primary().gamma_multiply(0.5)), StrokeKind::Inside);
+        // ghost content
+        match &slots[from] {
+            SidebarSlot::Folder { folder_id, .. } => {
+                if let Some(folder) = app.saved.sidebar.folder(folder_id) { sidebar_folder_row_paint(ui, ghost_rect, folder, 0.0, false); }
+            }
+            SidebarSlot::RootItem { browse_id, .. } | SidebarSlot::FolderItem { browse_id, .. } => {
+                if let Some(item) = app.saved.sidebar.resolve(browse_id, catalog.as_ref()) {
+                    let indented = matches!(slots[from], SidebarSlot::FolderItem { .. });
+                    let draw_rect = if indented { Rect::from_min_max(pos2(ghost_rect.left()+14.0, ghost_rect.top()), ghost_rect.max) } else { ghost_rect };
+                    sidebar_item_paint(ui, app, draw_rect, item, false, 0.0, indented);
+                }
+            }
+        }
+        if ui.input(|i| i.pointer.any_released()) {
+            let slot = slots[from].clone();
+            if slot.is_folder() || !matches!(target, crate::library::DropTarget::IntoFolder(_)) || true {
+                out.push(Action::SidebarReorder(slot, target));
+            }
+            ui.data_mut(|d| d.remove::<f32>(grab_id));
+        }
+    } else if ui.input(|i| i.pointer.any_released()) {
+        ui.data_mut(|d| d.remove::<f32>(grab_id));
+    }
+}
+
+
+fn sidebar_folder_row_paint(ui: &Ui, rect: Rect, folder: &crate::library::Folder, hover: f32, highlight: bool) {
+    let fill = if highlight { theme::primary_container().gamma_multiply(0.6) } else { theme::translucent(theme::glass(), 0.25 * hover) };
+    ui.painter().rect_filled(rect, ROW_RADIUS, fill);
+    let icon_rect = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
+    let fc = folder_color(folder.color);
+    ui.painter().rect_filled(icon_rect, expressive::RADIUS_SM, fc.gamma_multiply(0.18));
+    ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, if folder.open { icon::FOLDER_OPEN } else { icon::FOLDER }, glyph(20.0), fc);
+    let left = icon_rect.right() + 12.0;
+    label(ui, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &folder.name, medium(13.5), theme::text(), rect.right() - left - 30.0);
+    label(ui, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &format!("{} items", folder.items.len()), sans(12.0), theme::muted(), rect.right() - left - 30.0);
+    let chevron = if folder.open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    ui.painter().text(pos2(rect.right() - 18.0, rect.center().y), Align2::CENTER_CENTER, chevron, glyph(14.0), theme::muted());
+}
+
+fn sidebar_item_paint(ui: &Ui, app: &App, rect: Rect, item: &Item, active: bool, hover: f32, _indented: bool) {
+    let fill = if active { theme::secondary_container() } else { theme::translucent(theme::glass(), 0.35 * hover) };
     ui.painter().rect_filled(rect, ROW_RADIUS, fill);
     let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
     cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
-    let (left, width) = (art.right() + 12.0, rect.right() - art.right() - 22.0);
-    let kind = if item.is_artist { "Artist" } else { item.subtitle.as_str() };
-    label(
-        ui,
-        pos2(left, rect.center().y - 9.0),
-        Align2::LEFT_CENTER,
-        &item.title,
-        medium(13.5),
-        theme::text(),
-        width,
-    );
-    label(
-        ui,
-        pos2(left, rect.center().y + 9.0),
-        Align2::LEFT_CENTER,
-        kind,
-        sans(12.5),
-        theme::muted(),
-        width,
-    );
-    describe(&response, &item.title);
-    if response.clicked() {
-        out.push(Action::Go(Route::Browse(item.browse_id.clone())));
+    let left = art.right() + 12.0;
+    let width = (rect.right() - left - 14.0).max(20.0);
+    let kind = if item.is_artist { "Artist".to_owned() } else { item.subtitle.clone() };
+    label(ui, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &item.title, medium(13.5), theme::text(), width);
+    label(ui, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &kind, sans(12.5), theme::muted(), width);
+}
+
+fn sidebar_item_menu_full(ui: &mut Ui, app: &App, item: &Item, slot: &SidebarSlot, out: &mut Vec<Action>) {
+    ui.set_width(MENU_WIDTH);
+    let in_sidebar = app.saved.sidebar.is_in_sidebar(&item.browse_id);
+    let pin_label = if in_sidebar { "Remove from sidebar" } else { "Add to sidebar" };
+    if menu_row(ui, if in_sidebar { icon::PUSH_PIN_SLASH } else { icon::PUSH_PIN }, glyph(15.0), theme::muted(), pin_label).clicked() { out.push(Action::ToggleSidebarPin(item.clone())); ui.close(); }
+    if menu_row(ui, icon::ARROW_UP, glyph(15.0), theme::muted(), "Move up").clicked() { out.push(Action::SidebarMoveStep(slot.clone(), -1)); ui.close(); }
+    if menu_row(ui, icon::ARROW_DOWN, glyph(15.0), theme::muted(), "Move down").clicked() { out.push(Action::SidebarMoveStep(slot.clone(), 1)); ui.close(); }
+    menu_divider(ui);
+    for folder in &app.saved.sidebar.folders {
+        let inside = app.saved.sidebar.folder_of(&item.browse_id) == Some(folder.id.as_str());
+        let sym = if inside { icon::CHECK } else { icon::FOLDER };
+        let tint = if inside { theme::primary() } else { theme::muted() };
+        if menu_row(ui, sym, glyph(15.0), tint, &format!("Add to {}", folder.name)).clicked() && !inside { out.push(Action::AddToFolder(folder.id.clone(), item.clone())); ui.close(); }
     }
+    if let SidebarSlot::FolderItem { folder_id, .. } = slot {
+        if menu_row(ui, icon::MINUS_CIRCLE, glyph(15.0), theme::muted(), "Remove from folder").clicked() { out.push(Action::RemoveFromFolder(folder_id.clone(), item.browse_id.clone())); ui.close(); }
+    }
+    menu_divider(ui);
+    if menu_row(ui, icon::TAG, glyph(15.0), theme::muted(), "Edit tags").clicked() { out.push(Action::OpenTagEditor(item.clone())); ui.close(); }
+}
+
+fn sidebar_folder_menu(ui: &mut Ui, folder: &crate::library::Folder, slot: &SidebarSlot, out: &mut Vec<Action>) {
+    ui.set_width(MENU_WIDTH);
+    if menu_row(ui, icon::PENCIL_SIMPLE, glyph(15.0), theme::muted(), "Rename").clicked() { out.push(Action::OpenFolderEditor(Some(folder.id.clone()))); ui.close(); }
+    if menu_row(ui, icon::ARROW_UP, glyph(15.0), theme::muted(), "Move up").clicked() { out.push(Action::SidebarMoveStep(slot.clone(), -1)); ui.close(); }
+    if menu_row(ui, icon::ARROW_DOWN, glyph(15.0), theme::muted(), "Move down").clicked() { out.push(Action::SidebarMoveStep(slot.clone(), 1)); ui.close(); }
+    menu_divider(ui);
+    if menu_row(ui, icon::TRASH, glyph(15.0), theme::muted(), "Delete folder").clicked() { out.push(Action::DeleteFolder(folder.id.clone())); ui.close(); }
+}
+fn sidebar_folder_row(app: &App, ui: &mut Ui, folder_id: &str, _root_index: usize, _catalog: &Arc<Catalog>, out: &mut Vec<Action>) {
+    let Some(folder) = app.saved.sidebar.folder(folder_id).cloned() else { return };
+    let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let rect = slot.shrink2(vec2(12.0, 1.0));
+    let hover = hover_of(ui, &response);
+    ui.painter().rect_filled(rect, ROW_RADIUS, theme::translucent(theme::glass(), 0.25 * hover));
+    let icon_rect = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
+    let folder_color = folder_color(folder.color);
+    ui.painter().rect_filled(icon_rect, expressive::RADIUS_SM, folder_color.gamma_multiply(0.18));
+    ui.painter().text(icon_rect.center(), Align2::CENTER_CENTER, if folder.open { icon::FOLDER_OPEN } else { icon::FOLDER }, glyph(20.0), folder_color);
+    let left = icon_rect.right() + 12.0;
+    label(ui, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &folder.name, medium(13.5), theme::text(), rect.right() - left - 30.0);
+    label(ui, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &format!("{} items", folder.items.len()), sans(12.0), theme::muted(), rect.right() - left - 30.0);
+    let chevron = if folder.open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    ui.painter().text(pos2(rect.right() - 18.0, rect.center().y), Align2::CENTER_CENTER, chevron, glyph(14.0), theme::muted());
+    describe(&response, &folder.name);
+    if response.clicked() { out.push(Action::ToggleFolder(folder_id.to_owned())); }
+    response.context_menu(|ui| {
+        ui.set_width(MENU_WIDTH);
+        if menu_row(ui, icon::PENCIL_SIMPLE, glyph(15.0), theme::muted(), "Rename").clicked() { out.push(Action::OpenFolderEditor(Some(folder_id.to_owned()))); ui.close(); }
+        if menu_row(ui, icon::TRASH, glyph(15.0), theme::muted(), "Delete folder").clicked() { out.push(Action::DeleteFolder(folder_id.to_owned())); ui.close(); }
+    });
+}
+
+fn folder_color(index: u8) -> Color32 {
+    match index % FOLDER_COLORS as u8 {
+        0 => theme::primary(),
+        1 => theme::tertiary(),
+        2 => theme::accent(),
+        3 => theme::secondary_container().lerp_to_gamma(theme::primary(), 0.5),
+        4 => theme::muted().lerp_to_gamma(theme::primary(), 0.4),
+        _ => theme::primary(),
+    }
+}
+
+fn sidebar_item_row(app: &App, ui: &mut Ui, item: &Item, slot: SidebarSlot, out: &mut Vec<Action>) {
+    let browse_id = match &slot {
+        SidebarSlot::RootItem { browse_id, .. } | SidebarSlot::FolderItem { browse_id, .. } => browse_id.clone(),
+        SidebarSlot::Folder { .. } => return,
+    };
+    let (row_slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
+    let rect = row_slot.shrink2(vec2(12.0, 1.0));
+    let active = matches!(app.route(), Route::Browse(id) if *id == browse_id);
+    let hover = hover_of(ui, &response);
+    let fill = if active { theme::secondary_container() } else { theme::translucent(theme::glass(), 0.35 * hover) };
+    ui.painter().rect_filled(rect, ROW_RADIUS, fill);
+    let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
+    cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
+    let left = art.right() + 12.0;
+    let width = rect.right() - left - 14.0;
+    let kind = if item.is_artist { "Artist".to_owned() } else { item.subtitle.clone() };
+    label(ui, pos2(left, rect.center().y - 9.0), Align2::LEFT_CENTER, &item.title, medium(13.5), theme::text(), width);
+    label(ui, pos2(left, rect.center().y + 9.0), Align2::LEFT_CENTER, &kind, sans(12.5), theme::muted(), width);
+    describe(&response, &item.title);
+    if response.clicked() { out.push(Action::Go(Route::Browse(item.browse_id.clone()))); }
+    response.context_menu(|ui| {
+        ui.set_width(MENU_WIDTH);
+        let in_sidebar = app.saved.sidebar.is_in_sidebar(&item.browse_id);
+        let pin_label = if in_sidebar { "Remove from sidebar" } else { "Add to sidebar" };
+        if menu_row(ui, if in_sidebar { icon::PUSH_PIN_SLASH } else { icon::PUSH_PIN }, glyph(15.0), theme::muted(), pin_label).clicked() { out.push(Action::ToggleSidebarPin(item.clone())); ui.close(); }
+        for folder in &app.saved.sidebar.folders {
+            if menu_row(ui, icon::FOLDER, glyph(15.0), theme::muted(), &format!("Add to {}", folder.name)).clicked() { out.push(Action::AddToFolder(folder.id.clone(), item.clone())); ui.close(); }
+        }
+        if let SidebarSlot::FolderItem { folder_id, .. } = &slot {
+            if menu_row(ui, icon::MINUS_CIRCLE, glyph(15.0), theme::muted(), "Remove from folder").clicked() { out.push(Action::RemoveFromFolder(folder_id.clone(), item.browse_id.clone())); ui.close(); }
+        }
+    });
 }
 
 fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
@@ -4651,6 +5479,19 @@ fn queue_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
     wave_seam(ui, seam, translucent(glow, 0.18), waves.queue, waves.phase, waves.level);
     ui.painter()
         .vline(area.left() + 0.5, area.y_range(), Stroke::new(1.0_f32, veil(0.06)));
+
+    // Resize handle on left edge
+    let edge = Rect::from_min_max(pos2(area.left() - 2.0, area.top()), pos2(area.left() + 4.0, area.bottom()));
+    let edge_resp = ui.interact(edge, Id::new("queue-resize"), Sense::drag());
+    if edge_resp.dragged() {
+        if let Some(pos) = ui.ctx().pointer_interact_pos() {
+            let new_w = (area.right() - pos.x).clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX);
+            out.push(Action::QueueWidth(new_w));
+        }
+    }
+    if edge_resp.hovered() || edge_resp.dragged() {
+        ui.painter().vline(area.left() + 0.5, area.y_range(), Stroke::new(2.0_f32, theme::accent().gamma_multiply(0.5)));
+    }
     let Some(item) = app.now_playing() else {
         Frame::new().inner_margin(Margin::same(20)).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -5880,52 +6721,52 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
 }
 
 fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
-    if app.notes.is_empty() || app.expanded {
+    if !app.notes_open {
         return;
     }
-    egui::Area::new(Id::new("release-notes"))
-        .order(egui::Order::Foreground)
-        .anchor(Align2::LEFT_BOTTOM, vec2(12.0, -(BAR_HEIGHT + ACCOUNT_HEIGHT + 8.0)))
+    let frame = Frame::new()
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.45)))
+        .corner_radius(expressive::RADIUS_XL)
+        .inner_margin(Margin::same(24));
+    let modal = egui::Modal::new(Id::new("release-notes-modal"))
+        .frame(frame)
+        .backdrop_color(shade(0.45))
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(theme::floating())
-                .stroke(Stroke::new(1.0_f32, veil(0.1)))
-                .corner_radius(12)
-                .inner_margin(Margin::same(16))
-                .show(ui, |ui| {
-                    ui.set_width(NOTES_WIDTH);
-                    let (head, _) = ui.allocate_exact_size(vec2(NOTES_WIDTH, 24.0), Sense::hover());
-                    let title = format!("What's new in {VERSION}");
-                    label(
-                        ui,
-                        head.left_center(),
-                        Align2::LEFT_CENTER,
-                        &title,
-                        bold(14.0),
-                        theme::text(),
-                        NOTES_WIDTH - 32.0,
-                    );
-                    let slot = Rect::from_center_size(pos2(head.right() - 10.0, head.center().y), Vec2::splat(28.0));
-                    if icon_button(
-                        ui,
-                        slot,
-                        Id::new("release-notes-close"),
-                        icon::X,
-                        glyph(14.0),
-                        theme::muted(),
-                        "Close",
-                    )
-                    .clicked()
-                    {
-                        out.push(Action::CloseNotes);
-                    }
-                    ui.add_space(6.0);
+            let width = 560.0_f32.min(ui.available_width().max(320.0));
+            ui.set_width(width);
+            ui.set_max_height((ui.ctx().content_rect().height() * 0.72).max(280.0));
+            let (head, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+            label(ui, head.left_center(), Align2::LEFT_CENTER, &format!("What's new in {VERSION}"), bold(22.0), theme::text(), width - 44.0);
+            let close_slot = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), Vec2::splat(32.0));
+            if icon_button(ui, close_slot, Id::new("release-notes-close"), icon::X, glyph(15.0), theme::muted(), "Close").clicked() {
+                out.push(Action::CloseNotes);
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new("Release highlights for the current build.").font(sans(13.5)).color(theme::muted()));
+            ui.add_space(12.0);
+            egui::ScrollArea::vertical().id_salt("release-notes-scroll").auto_shrink([false, false]).max_height(ui.available_height().max(120.0)).show(ui, |ui| {
+                if app.notes.is_empty() {
+                    paragraph(ui, "No release notes available for this build.", sans(14.0), theme::muted(), 3);
+                } else {
                     for note in &app.notes {
-                        paragraph(ui, &format!("•  {note}"), sans(13.0), theme::muted(), 3);
-                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(2.0);
+                            let (dot, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                            ui.painter().circle_filled(pos2(dot.left() + 4.0, dot.center().y), 3.0, theme::primary());
+                            ui.vertical(|ui| {
+                                ui.set_width((ui.available_width() - 8.0).max(120.0));
+                                ui.label(RichText::new(note).font(sans(14.0)).color(theme::text()).line_height(Some(22.0)));
+                            });
+                        });
+                        ui.add_space(8.0);
                     }
-                });
+                }
+            });
         });
+    if modal.should_close() {
+        out.push(Action::CloseNotes);
+    }
 }
 
 #[cfg(test)]
@@ -6789,17 +7630,20 @@ mod tests {
 
     #[test]
     fn side_panels_share_space_without_closing_the_queue() {
-        assert_eq!(side_panels(1366.0, false, true), (false, false, true));
-        assert_eq!(side_panels(1366.0, true, true), (true, false, false));
-        assert_eq!(side_panels(LYRICS_MIN_WINDOW + QUEUE_WIDTH, true, true), (true, false, true));
-        assert_eq!(side_panels(900.0, true, true), (false, true, false));
+        let q = crate::app::QUEUE_WIDTH_DEFAULT;
+        assert_eq!(side_panels(1366.0, false, true, q), (false, false, true));
+        assert_eq!(side_panels(1366.0, true, true, q), (true, false, false));
+        assert_eq!(side_panels(LYRICS_MIN_WINDOW + q, true, true, q), (true, false, true));
+        assert_eq!(side_panels(900.0, true, true, q), (false, true, false));
     }
 
     #[test]
     fn side_panels_leave_room_for_the_home() {
-        let with_queue = QUEUE_MIN_WINDOW - SIDEBAR_WIDTH - QUEUE_WIDTH;
-        let with_lyrics = LYRICS_MIN_WINDOW - SIDEBAR_WIDTH - LYRICS_WIDTH;
-        let with_both = LYRICS_MIN_WINDOW + QUEUE_WIDTH - SIDEBAR_WIDTH - QUEUE_WIDTH - LYRICS_WIDTH;
+        let sidebar = crate::library::SIDEBAR_WIDTH_DEFAULT;
+        let queue = crate::app::QUEUE_WIDTH_DEFAULT;
+        let with_queue = QUEUE_MIN_WINDOW - sidebar - queue;
+        let with_lyrics = LYRICS_MIN_WINDOW - sidebar - LYRICS_WIDTH;
+        let with_both = LYRICS_MIN_WINDOW + queue - sidebar - queue - LYRICS_WIDTH;
         assert_eq!(with_both, with_lyrics);
         for width in [with_queue, with_lyrics, with_both] {
             assert!(width >= featured_layout(width).controls_right + 20.0);

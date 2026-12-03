@@ -7,10 +7,15 @@ use crate::media::Media;
 use crate::playback::{self, Playback, Replaced, Signal};
 use crate::player::{Player, Speaker, Status};
 use crate::tray::{self, Closing, Tray};
+use crate::translate;
 use crate::ui;
 use crate::update::{self, Plan};
 use crate::wake;
-use crate::ytm::{Account, Client, Item, Layout, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST};
+use crate::library::{
+    self, Catalog, DropTarget, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarEntry, SidebarLayout, SidebarMode,
+    SidebarSlot, usable_sidebar_width,
+};
+use crate::ytm::{Account, Client, Item, Layout, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST};
 use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
 use serde::{Deserialize, Serialize};
@@ -39,6 +44,9 @@ pub const OVERLAY_OPACITY_MIN: f32 = 0.3;
 const OVERLAY_OPACITY_DEFAULT: f32 = 0.9;
 const WINDOW_KEY: &str = "window";
 pub const WINDOW_SIZE: [f32; 2] = [1360.0, 860.0];
+pub const QUEUE_WIDTH_DEFAULT: f32 = 336.0;
+pub const QUEUE_WIDTH_MIN: f32 = 280.0;
+pub const QUEUE_WIDTH_MAX: f32 = 480.0;
 pub const WINDOW_MIN: [f32; 2] = [940.0, 600.0];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +108,10 @@ pub fn recent_items(items: &[Item], filter: &str) -> Vec<Item> {
     sorted_local(items, filter, LocalSort::Date, |item| item.played_at)
 }
 
+pub fn usable_queue_width(width: f32) -> f32 {
+    if width.is_nan() { QUEUE_WIDTH_DEFAULT } else { width.clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX) }
+}
+
 fn queue_toggle(queue_open: bool, lyrics_open: bool) -> (bool, bool) {
     let queue_open = !queue_open;
     (queue_open, if queue_open { false } else { lyrics_open })
@@ -112,6 +124,7 @@ fn lyrics_selection(queue_open: bool, open: bool) -> (bool, bool) {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Route {
     Home,
+    Library,
     Search(String),
     Browse(String),
     Section(Target, String),
@@ -167,7 +180,7 @@ impl MiniLyricsPosition {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum UiScale {
+enum LegacyUiScale {
     #[default]
     Auto,
     S125,
@@ -175,34 +188,30 @@ pub enum UiScale {
     S200,
 }
 
-impl UiScale {
-    pub fn next(self) -> Self {
-        match self {
-            Self::Auto => Self::S125,
-            Self::S125 => Self::S150,
-            Self::S150 => Self::S200,
-            Self::S200 => Self::Auto,
-        }
+fn de_ui_scale<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<f32>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Repr {
+        Legacy(LegacyUiScale),
+        Relative(Option<f32>),
     }
 
-    pub fn previous(self) -> Self {
-        match self {
-            Self::Auto => Self::S200,
-            Self::S125 => Self::Auto,
-            Self::S150 => Self::S125,
-            Self::S200 => Self::S150,
-        }
+    match Repr::deserialize(deserializer)? {
+        Repr::Legacy(LegacyUiScale::Auto) => Ok(None),
+        Repr::Legacy(LegacyUiScale::S125) => Ok(Some(1.25)),
+        Repr::Legacy(LegacyUiScale::S150) => Ok(Some(1.5)),
+        Repr::Legacy(LegacyUiScale::S200) => Ok(Some(2.0)),
+        Repr::Relative(scale) => Ok(scale.and_then(crate::scale::sanitized)),
     }
 }
 
+pub fn ui_scale_relative(scale: Option<f32>) -> f32 {
+    scale.unwrap_or(1.0)
+}
+
 #[allow(dead_code)]
-pub fn effective_zoom_factor(user_pref: UiScale) -> f32 {
-    match user_pref {
-        UiScale::Auto => 1.0,
-        UiScale::S125 => 1.25,
-        UiScale::S150 => 1.5,
-        UiScale::S200 => 2.0,
-    }
+pub fn effective_zoom_factor(user_pref: Option<f32>) -> f32 {
+    ui_scale_relative(user_pref)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -213,8 +222,10 @@ pub struct Saved {
     pub signed_out_liked: Option<Vec<Item>>,
     pub recent: Vec<Item>,
     pub pinned: Vec<Item>,
+    pub sidebar: SidebarLayout,
     pub visitor: String,
     pub queue_open: bool,
+    pub queue_width: f32,
     pub shuffle: bool,
     pub repeat: Repeat,
     pub account: Option<Account>,
@@ -225,6 +236,8 @@ pub struct Saved {
     pub position_ms: u64,
     pub lyrics_open: bool,
     pub lyrics_romanized: bool,
+    pub lyrics_translated: bool,
+    pub translation_language: String,
     pub mini_lyrics: bool,
     pub mini_lyrics_position: MiniLyricsPosition,
     pub discord: bool,
@@ -241,6 +254,8 @@ pub struct Saved {
     pub overlay_next_up: bool,
     pub notes_seen: String,
     pub browser: String,
+    pub beta_updates: bool,
+    pub beta_stay: bool,
     pub cover_shape: usize,
     pub spectrum_position: SpectrumPosition,
     pub dynamic_colors: bool,
@@ -249,7 +264,8 @@ pub struct Saved {
     pub vinyl_visible: bool,
     pub vinyl_rotation: bool,
     pub overlay_cover: bool,
-    pub ui_scale: UiScale,
+    #[serde(default, deserialize_with = "de_ui_scale")]
+    pub ui_scale: Option<f32>,
     pub library_order: Vec<String>,
 }
 
@@ -308,8 +324,10 @@ impl Default for Saved {
             signed_out_liked: None,
             recent: Vec::new(),
             pinned: Vec::new(),
+            sidebar: SidebarLayout::default(),
             visitor: String::new(),
             queue_open: true,
+            queue_width: QUEUE_WIDTH_DEFAULT,
             shuffle: false,
             repeat: Repeat::Off,
             account: None,
@@ -320,6 +338,8 @@ impl Default for Saved {
             position_ms: 0,
             lyrics_open: false,
             lyrics_romanized: false,
+            lyrics_translated: false,
+            translation_language: "EN-US".to_owned(),
             mini_lyrics: true,
             mini_lyrics_position: MiniLyricsPosition::Stage,
             discord: false,
@@ -335,6 +355,8 @@ impl Default for Saved {
             overlay_next_up: true,
             notes_seen: String::new(),
             browser: String::new(),
+            beta_updates: false,
+            beta_stay: false,
             cover_shape: 0,
             spectrum_position: SpectrumPosition::Top,
             dynamic_colors: true,
@@ -343,7 +365,7 @@ impl Default for Saved {
             vinyl_visible: true,
             vinyl_rotation: true,
             overlay_cover: true,
-            ui_scale: UiScale::Auto,
+            ui_scale: None,
             library_order: Vec::new(),
         }
     }
@@ -396,7 +418,39 @@ pub enum Action {
     Like(Item),
     Share(Item),
     Pin(Item),
+    ToggleSidebarPin(Item),
+    SidebarMode(SidebarMode),
+    SidebarCompact(bool),
+    SidebarCollapsed(bool),
+    SidebarWidth(f32),
+    SidebarShowLiked(bool),
+    SidebarShowRecent(bool),
+    SidebarShowFilters(bool),
+    SidebarKindFilter(Option<ItemKind>),
+    SidebarToggleSearch,
+    SidebarFilterChanged(String),
+    SidebarReorder(SidebarSlot, DropTarget),
+    SidebarMoveStep(SidebarSlot, isize),
+    SidebarReset,
+    ToggleFolder(String),
+    OpenFolderEditor(Option<String>),
+    CloseFolderEditor,
+    SaveFolder { id: Option<String>, name: String, color: u8 },
+    SetFolderColor(String, u8),
+    DeleteFolder(String),
+    AddToFolder(String, Item),
+    RemoveFromFolder(String, String),
+    OpenTagEditor(Item),
+    CloseTagEditor,
+    AddTag(String, String),
+    RemoveTag(String, String),
+    LibraryTab(LibraryTab),
+    LibraryView(LibraryView),
+    LibrarySort(LibrarySort),
+    LibraryTag(Option<String>),
+    LibraryFolder(Option<String>),
     ToggleQueue,
+    QueueWidth(f32),
     ToggleShuffle,
     CycleLocalSort,
     CycleRepeat,
@@ -410,14 +464,25 @@ pub enum Action {
     SwitchAccount(Account),
     Undo,
     GetUpdate,
+    BetaUpdates(bool),
+    StayOnBeta,
+    LeaveBeta,
     OpenRelease,
+    OpenNotes,
     CloseNotes,
+    OpenDevNews,
+    CloseDevNews,
+    RefreshDevNews,
     #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     Pause(bool),
     Move(usize, usize),
     Expand(bool),
     ShowLyrics(bool),
     RomanizeLyrics(bool),
+    TranslateLyrics(bool),
+    TranslationLanguage(String),
+    TranslationKeyTyped(String),
+    TranslationKeyKept,
     ClearHistory,
     RestoreHistory(Vec<Item>),
     ShowOnDiscord(bool),
@@ -447,15 +512,86 @@ pub enum Action {
     MiniLyrics(bool),
     MiniLyricsPosition(MiniLyricsPosition),
     FocusSearch,
-    UiScale(UiScale),
+    UiScale(Option<f32>),
+    ScaleStep(i8),
+}
+
+pub enum Translation {
+    Loading,
+    Ready(Vec<Option<String>>),
+    Failed(crate::translate::Failure),
+}
+
+pub struct FolderEditor {
+    pub id: Option<String>,
+    pub name: String,
+    pub color: u8,
+    pub focus: bool,
+}
+
+pub struct TagEditor {
+    pub item: Item,
+    pub draft: String,
+    pub focus: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NewsSource {
+    Tubefast,
+    Materialfast,
+}
+
+impl NewsSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tubefast => "TubeFast (upstream)",
+            Self::Materialfast => "Materialfast",
+        }
+    }
+
+    pub fn repo(self) -> &'static str {
+        match self {
+            Self::Tubefast => "yigitbozyaka/tubefast",
+            Self::Materialfast => "VitzzALT/materialfast",
+        }
+    }
+
+    pub fn releases_api(self) -> String {
+        format!("https://api.github.com/repos/{}/releases?per_page=10", self.repo())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DevNewsItem {
+    pub source: NewsSource,
+    pub title: String,
+    pub published_at: String,
+    pub summary: String,
+    pub url: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DevNewsFeed {
+    pub items: Vec<DevNewsItem>,
+    pub error: Option<String>,
+    pub loading: bool,
+    pub fetched: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DevNewsState {
+    pub open: bool,
+    pub tubefast: DevNewsFeed,
+    pub materialfast: DevNewsFeed,
 }
 
 enum Event {
     Page(Route, Result<Box<Page>, String>),
     Part(u64, usize, Vec<Section>),
+    FullSection(Route, usize, Target, Vec<Item>),
     SignedIn(Result<(Account, String), String>),
     AccountRestored(String, Result<Account, String>),
-    Library(Vec<Item>),
+    Library(LibraryParts),
     Accounts(Vec<Account>),
     Liked(Vec<Item>),
     LikeRejected(Item, String),
@@ -463,6 +599,8 @@ enum Event {
     Release(String),
     Updated(Result<PathBuf, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
+    Translation(String, String, Result<Vec<Option<String>>, crate::translate::Failure>),
+    DeveloperNews(NewsSource, Result<Vec<DevNewsItem>, String>),
     Discord(bool),
     Pressed(Action),
 }
@@ -492,13 +630,17 @@ pub struct App {
     replaced: Option<Replaced>,
     growing: Option<(Route, usize, usize)>,
     applied_zoom_factor: Option<f32>,
+    native_pixels: Option<f32>,
+    monitor_fit: Option<f32>,
     playback: Arc<Mutex<Playback>>,
     speaker: Speaker,
     spectrum_view: ui::SpectrumView,
     vinyl_view: ui::VinylView,
     synced: u64,
     pub sign_in: Option<SignIn>,
+    library_loaded: Vec<LibrarySource>,
     pub library: Vec<Item>,
+    catalog: Arc<Catalog>,
     pub accounts: Vec<Account>,
     pub player: Status,
     pub art: Art,
@@ -510,13 +652,28 @@ pub struct App {
     pub local_sort: LocalSort,
     pub typed: Option<Instant>,
     pub focus_search: bool,
+    pub sidebar_filter: String,
+    pub sidebar_search_open: bool,
+    pub sidebar_search_focus: bool,
+    pub sidebar_kind: Option<ItemKind>,
+    pub library_tab: LibraryTab,
+    pub library_filter: String,
+    pub library_tag: Option<String>,
+    pub library_folder: Option<String>,
+    pub folder_editor: Option<FolderEditor>,
+    pub tag_editor: Option<TagEditor>,
     pub expanded: bool,
     pub lyrics: Option<(String, Words)>,
+    pub translation: Option<(String, String, Translation)>,
+    translation_key: String,
+    translation_draft: String,
+    translations: HashMap<(String, String), Vec<Option<String>>>,
     pub title_bar: ui::TitleBar,
     pub saved: Saved,
     pub notice: Option<Notice>,
     pub update: Option<String>,
     pub updating: bool,
+    pub beta_supported: bool,
     pub discord_linked: Option<bool>,
     pub hotkey_taken: Vec<Command>,
     pub recording: Option<Command>,
@@ -526,6 +683,8 @@ pub struct App {
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
+    pub notes_open: bool,
+    pub dev_news: DevNewsState,
     restart: Option<PathBuf>,
     #[cfg(all(unix, not(target_os = "macos")))]
     parking: bool,
@@ -539,6 +698,11 @@ impl App {
         ui::install(&cc.egui_ctx);
         wake::point_at_window(cc.egui_ctx.clone());
         let mut saved = starting_state(cc);
+        let returning_user = saved.account.is_some() || !saved.pinned.is_empty() || !saved.recent.is_empty() || !saved.liked.is_empty();
+        saved.sidebar.migrate_with_library_order(&saved.pinned, returning_user, &saved.library_order);
+        saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
+        saved.queue_width = usable_queue_width(saved.queue_width);
+        saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
         let yt = Arc::new(Client::new(saved.visitor.clone()));
         yt.set_session(auth::load());
         if !yt.signed_in() {
@@ -574,6 +738,7 @@ impl App {
             }
         });
         let discord = saved.discord.then(|| link_discord(&sender));
+        let translation_key = auth::load_translation_key().unwrap_or_default();
         let mut app = Self {
             art: Art::new(wake::wake, yt.agent.clone()),
             ctx,
@@ -600,13 +765,17 @@ impl App {
             replaced: None,
             growing: None,
             applied_zoom_factor: None,
+            native_pixels: None,
+            monitor_fit: None,
             playback,
             speaker,
             spectrum_view: ui::SpectrumView::new(),
             vinyl_view: ui::VinylView::new(),
             synced: 0,
             sign_in: None,
+            library_loaded: Vec::new(),
             library: Vec::new(),
+            catalog: Arc::new(Catalog::default()),
             accounts: Vec::new(),
             player: status,
             history: vec![Route::Home],
@@ -617,13 +786,28 @@ impl App {
             local_sort: LocalSort::Date,
             typed: None,
             focus_search: false,
+            sidebar_filter: String::new(),
+            sidebar_search_open: false,
+            sidebar_search_focus: false,
+            sidebar_kind: None,
+            library_tab: LibraryTab::All,
+            library_filter: String::new(),
+            library_tag: None,
+            library_folder: None,
+            folder_editor: None,
+            tag_editor: None,
             expanded: false,
             lyrics: None,
+            translation: None,
+            translation_key: translation_key.clone(),
+            translation_draft: translation_key,
+            translations: HashMap::new(),
             title_bar: ui::TitleBar::new(cc),
             saved,
             notice: None,
             update: None,
             updating: false,
+            beta_supported: false,
             discord_linked: None,
             hotkey_taken: Vec::new(),
             recording: None,
@@ -632,7 +816,9 @@ impl App {
             overlay_snapping: false,
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
-            notes: if fresh_version { release_notes(RELEASE_NOTES) } else { Vec::new() },
+            notes: release_notes(RELEASE_NOTES),
+            notes_open: fresh_version,
+            dev_news: DevNewsState::default(),
             restart: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             parking: false,
@@ -772,6 +958,7 @@ impl App {
     fn refresh(&mut self) {
         self.pages.clear();
         self.library.clear();
+        self.library_loaded.clear();
         self.ensure(&self.route().clone());
         self.load_library();
         self.restore_account();
@@ -812,6 +999,61 @@ impl App {
         self.accounts.clear();
         self.saved.leave_account();
         self.refresh();
+    }
+
+    pub fn ui_scale(&self) -> Option<f32> {
+        let native = self.native_pixels.unwrap_or(1.0);
+        Some(crate::scale::compose(
+            self.desktop_scale(native),
+            self.saved.ui_scale,
+            self.monitor_fit_or_unknown(),
+        ))
+    }
+
+    pub fn relative_fit(&self) -> f32 {
+        let absolute = crate::scale::largest_option_up_to(self.monitor_fit_or_unknown());
+        (absolute / self.desktop_scale(self.native_pixels.unwrap_or(1.0))).clamp(crate::scale::RELATIVE_MIN, crate::scale::RELATIVE_MAX)
+    }
+
+    fn desktop_scale(&self, native: f32) -> f32 {
+        if native > 1.0 { native } else { crate::scale::detected() }
+    }
+
+    fn monitor_fit_or_unknown(&self) -> f32 {
+        self.monitor_fit.unwrap_or(crate::scale::UNKNOWN_FIT)
+    }
+
+    fn step_scale(&mut self, direction: i8) {
+        let fit = self.relative_fit();
+        let options: Vec<f32> = crate::scale::RELATIVE.into_iter().filter(|scale| *scale <= fit + 0.01).collect();
+        let current = self.saved.ui_scale.unwrap_or(1.0);
+        let at = options.iter().position(|scale| (*scale - current).abs() < 0.01).unwrap_or_else(|| {
+            options.iter().rposition(|scale| *scale <= current + 0.01).unwrap_or(0)
+        });
+        let next = (at as i32 + direction as i32).clamp(0, options.len().saturating_sub(1) as i32) as usize;
+        if let Some(scale) = options.get(next).copied() {
+            self.saved.ui_scale = Some(scale);
+            self.applied_zoom_factor = None;
+            self.notify(format!("Interface scale {}", crate::scale::label(scale)));
+        }
+    }
+
+    pub fn catalog(&self) -> Arc<Catalog> {
+        self.catalog.clone()
+    }
+
+    fn rebuild_catalog(&mut self) {
+        let cached = self.saved.sidebar.cached_items(&self.library_loaded);
+        self.catalog = Arc::new(Catalog::with_cache(&self.saved.pinned, &self.library, &cached));
+    }
+
+    fn settle_section(&mut self, route: Route, at: usize, target: Target, items: Vec<Item>) {
+        let Some(Load::Ready(page)) = self.pages.get_mut(&route) else { return };
+        if let Some(section) = page.sections.get_mut(at) {
+            if section.all.as_ref() == Some(&target) {
+                section.items = items;
+            }
+        }
     }
 
     fn home_page(&self, partial: bool) -> Page {
@@ -856,7 +1098,7 @@ impl App {
     }
 
     fn ensure(&mut self, route: &Route) {
-        if self.pages.contains_key(route) || matches!(route, Route::Liked | Route::Recent | Route::Settings) {
+        if self.pages.contains_key(route) || matches!(route, Route::Liked | Route::Recent | Route::Settings | Route::Library) {
             return;
         }
         if self.pages.len() >= CACHED_PAGES {
@@ -902,7 +1144,7 @@ impl App {
                     }],
                     ..Page::default()
                 }),
-                Route::Liked | Route::Recent | Route::Settings => return,
+                Route::Liked | Route::Recent | Route::Settings | Route::Library => return,
             };
             let _ = sender.send(Event::Page(route, result.map(Box::new)));
             wake::wake();
@@ -1021,7 +1263,38 @@ impl App {
                     self.fetching_all.remove(&(route.clone(), 0));
                     self.pages.insert(route, Load::Failed(message));
                 }
-                Event::Library(items) => self.library = items,
+                Event::Library(parts) => {
+                    for (source, items) in &parts {
+                        if items.is_some() && !self.library_loaded.contains(source) {
+                            self.library_loaded.push(*source);
+                        }
+                    }
+                    self.library = library::merge_library(&self.library, parts);
+                    self.saved.sidebar.reconcile(&self.saved.pinned, &self.library, &self.library_loaded);
+                    self.rebuild_catalog();
+                }
+                Event::FullSection(route, at, target, items) => self.settle_section(route, at, target, items),
+                Event::Translation(video_id, target, found) => {
+                    let lines = match found {
+                        Ok(lines) => lines,
+                        Err(failure) => {
+                            if self.translation.as_ref().is_some_and(|(song, lang, _)| song == &video_id && lang == &target) {
+                                self.translation = Some((video_id, target, Translation::Failed(failure)));
+                            }
+                            continue;
+                        }
+                    };
+                    self.translations.insert((video_id.clone(), target.clone()), lines.clone());
+                    if self.translations.len() > 30 {
+                        if let Some(oldest) = self.translations.keys().next().cloned() {
+                            self.translations.remove(&oldest);
+                        }
+                    }
+                    if self.translation.as_ref().is_some_and(|(song, lang, _)| song == &video_id && lang == &target) {
+                        self.translation = Some((video_id, target, Translation::Ready(lines)));
+                    }
+                }
+                Event::DeveloperNews(_, _) => {}
                 Event::Accounts(accounts) if self.yt.signed_in() => self.accounts = accounts,
                 Event::Accounts(_) => {}
                 Event::Liked(items) if self.yt.signed_in() => {
@@ -1242,13 +1515,13 @@ impl App {
                 out.push(Action::Undo);
             }
             if input.consume_key(Modifiers::COMMAND, Key::Plus) || input.consume_key(Modifiers::COMMAND, Key::Equals) {
-                out.push(Action::UiScale(self.saved.ui_scale.next()));
+                out.push(Action::ScaleStep(1));
             }
             if input.consume_key(Modifiers::COMMAND, Key::Minus) {
-                out.push(Action::UiScale(self.saved.ui_scale.previous()));
+                out.push(Action::ScaleStep(-1));
             }
             if input.consume_key(Modifiers::COMMAND, Key::Num0) {
-                out.push(Action::UiScale(UiScale::Auto));
+                out.push(Action::UiScale(None));
             }
             if self.expanded && free && input.consume_key(Modifiers::NONE, Key::Escape) {
                 out.push(Action::Expand(false));
@@ -1458,7 +1731,11 @@ impl App {
                 self.notice = None;
                 self.ctx.open_url(egui::OpenUrl::new_tab(LATEST_RELEASE));
             }
-            Action::CloseNotes => self.notes.clear(),
+            Action::OpenNotes => self.notes_open = true,
+            Action::CloseNotes => self.notes_open = false,
+            Action::OpenDevNews => {}
+            Action::CloseDevNews => self.dev_news.open = false,
+            Action::RefreshDevNews => {}
             Action::Move(from, gap) => playback.reorder(from, gap),
             Action::Expand(open) => self.expanded = open && self.saved.current.is_some(),
             Action::RomanizeLyrics(romanized) => self.saved.lyrics_romanized = romanized,
@@ -1489,7 +1766,99 @@ impl App {
                 self.saved.discord_headline = Headline::Custom;
             }
             Action::FocusSearch => self.focus_search = true,
-            Action::UiScale(scale) => self.saved.ui_scale = scale,
+            Action::UiScale(scale) => {
+                self.saved.ui_scale = scale.and_then(crate::scale::sanitized);
+                let label = crate::scale::label(self.saved.ui_scale.unwrap_or(1.0));
+                self.notify(format!("Interface scale {label}"));
+            }
+            Action::ScaleStep(direction) => self.step_scale(direction),
+            Action::ToggleSidebarPin(item) => {
+                let pinned = self.saved.sidebar.toggle_sidebar_item(&item);
+                self.rebuild_catalog();
+                self.notify(if pinned { "Added to sidebar" } else { "Removed from sidebar" });
+            }
+            Action::SidebarMode(mode) => self.saved.sidebar.mode = mode,
+            Action::SidebarCompact(compact) => self.saved.sidebar.compact = compact,
+            Action::SidebarCollapsed(collapsed) => {
+                self.saved.sidebar.collapsed = collapsed;
+                if collapsed {
+                    self.sidebar_search_open = false;
+                    self.sidebar_filter.clear();
+                }
+            }
+            Action::SidebarWidth(width) => self.saved.sidebar.width = usable_sidebar_width(width),
+            Action::SidebarShowLiked(show) => self.saved.sidebar.show_liked = show,
+            Action::SidebarShowRecent(show) => self.saved.sidebar.show_recent = show,
+            Action::SidebarShowFilters(show) => self.saved.sidebar.show_filters = show,
+            Action::SidebarKindFilter(kind) => self.sidebar_kind = kind,
+            Action::SidebarToggleSearch => {
+                self.sidebar_search_open = !self.sidebar_search_open;
+                if self.sidebar_search_open {
+                    self.sidebar_search_focus = true;
+                } else {
+                    self.sidebar_filter.clear();
+                }
+            }
+            Action::SidebarFilterChanged(filter) => self.sidebar_filter = filter,
+            Action::SidebarReorder(slot, target) => { let catalog = self.catalog(); let _ = self.saved.sidebar.reorder(&slot, target, catalog.as_ref()); },
+            Action::SidebarMoveStep(slot, delta) => { let catalog = self.catalog(); self.saved.sidebar.move_step(&slot, delta, catalog.as_ref()); },
+            Action::SidebarReset => self.saved.sidebar.reset_sidebar(),
+            Action::ToggleFolder(id) => self.saved.sidebar.toggle_folder_open(&id),
+            Action::OpenFolderEditor(id) => {
+                let (name, color) = id
+                    .as_ref()
+                    .and_then(|id| self.saved.sidebar.folder(id))
+                    .map(|f| (f.name.clone(), f.color))
+                    .unwrap_or_else(|| (String::new(), 0));
+                self.folder_editor = Some(FolderEditor { id, name, color, focus: true });
+            }
+            Action::CloseFolderEditor => self.folder_editor = None,
+            Action::SaveFolder { id, name, color } => {
+                let name = name.trim();
+                if !name.is_empty() {
+                    if let Some(id) = id {
+                        self.saved.sidebar.rename_folder(&id, name);
+                        self.saved.sidebar.set_folder_color(&id, color);
+                    } else {
+                        let id = self.saved.sidebar.create_folder(name);
+                        self.saved.sidebar.set_folder_color(&id, color);
+                    }
+                }
+                self.folder_editor = None;
+            }
+            Action::SetFolderColor(id, color) => self.saved.sidebar.set_folder_color(&id, color),
+            Action::DeleteFolder(id) => { self.saved.sidebar.delete_folder(&id); self.rebuild_catalog(); }
+            Action::AddToFolder(folder_id, item) => { self.saved.sidebar.add_to_folder(&folder_id, &item); self.rebuild_catalog(); }
+            Action::RemoveFromFolder(folder_id, browse_id) => { self.saved.sidebar.remove_from_folder(&folder_id, &browse_id); self.rebuild_catalog(); }
+            Action::OpenTagEditor(item) => self.tag_editor = Some(TagEditor { item, draft: String::new(), focus: true }),
+            Action::CloseTagEditor => self.tag_editor = None,
+            Action::AddTag(browse_id, tag) => self.saved.sidebar.add_tag(&browse_id, &tag),
+            Action::RemoveTag(browse_id, tag) => self.saved.sidebar.remove_tag(&browse_id, &tag),
+            Action::LibraryTab(tab) => self.library_tab = tab,
+            Action::LibraryView(view) => self.saved.sidebar.library_view = view,
+            Action::LibrarySort(sort) => self.saved.sidebar.library_sort = sort,
+            Action::LibraryTag(tag) => self.library_tag = tag,
+            Action::LibraryFolder(folder) => self.library_folder = folder,
+            Action::QueueWidth(width) => self.saved.queue_width = usable_queue_width(width),
+            Action::TranslateLyrics(enabled) => {
+                self.saved.lyrics_translated = enabled;
+                if !enabled { self.translation = None; }
+            }
+            Action::TranslationLanguage(language) => {
+                self.saved.translation_language = language;
+                self.translation = None;
+            }
+            Action::TranslationKeyTyped(key) => {
+                self.translation_draft = key;
+            }
+            Action::TranslationKeyKept => {
+                self.translation_key = self.translation_draft.trim().to_owned();
+                self.translation = None;
+                let _ = auth::store_translation_key(&self.translation_key);
+            }
+            Action::BetaUpdates(enabled) => self.saved.beta_updates = enabled,
+            Action::StayOnBeta => self.saved.beta_stay = true,
+            Action::LeaveBeta => { self.saved.beta_updates = false; self.saved.beta_stay = false; }
         }
     }
 }
@@ -1571,7 +1940,24 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         wake::frame_drawn();
-        let desired_zoom = effective_zoom_factor(self.saved.ui_scale);
+        let (size, minimized, monitor, resizable, native) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (
+                input.content_rect().size(),
+                viewport.minimized == Some(true),
+                viewport.monitor_size,
+                viewport.maximized != Some(true) && viewport.fullscreen != Some(true),
+                viewport.native_pixels_per_point.or_else(|| Some(input.pixels_per_point())),
+            )
+        });
+        if native.is_some() {
+            self.native_pixels = native;
+        }
+        if let Some(monitor) = monitor {
+            let pixels = native.unwrap_or(1.0);
+            self.monitor_fit = Some(crate::scale::largest_fit((monitor.x * pixels, monitor.y * pixels)));
+        }
+        let desired_zoom = self.ui_scale().zip(native).map(|(absolute, native)| absolute / native).unwrap_or(1.0);
         if self.applied_zoom_factor != Some(desired_zoom) {
             ctx.set_zoom_factor(desired_zoom);
             self.applied_zoom_factor = Some(desired_zoom);
@@ -1597,15 +1983,7 @@ impl eframe::App for App {
         } else if cfg!(all(unix, not(target_os = "macos"))) && tray::quitting() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        let (size, minimized, monitor, resizable) = ctx.input(|input| {
-            let viewport = input.viewport();
-            (
-                input.content_rect().size(),
-                viewport.minimized == Some(true),
-                viewport.monitor_size,
-                viewport.maximized != Some(true) && viewport.fullscreen != Some(true),
-            )
-        });
+        // viewport metrics captured above with native pixels
         let fit = |target: [f32; 2]| match monitor {
             Some(monitor) => egui::vec2(target[0].min(monitor.x * 0.95), target[1].min(monitor.y * 0.9)),
             None => egui::vec2(target[0], target[1]),
@@ -2000,14 +2378,28 @@ mod tests {
 
     #[test]
     fn effective_zoom_factor_returns_expected_values() {
-        assert_eq!(effective_zoom_factor(UiScale::Auto), 1.0);
-        assert_eq!(effective_zoom_factor(UiScale::S125), 1.25);
-        assert_eq!(effective_zoom_factor(UiScale::S150), 1.5);
-        assert_eq!(effective_zoom_factor(UiScale::S200), 2.0);
+        assert_eq!(effective_zoom_factor(None), 1.0);
+        assert_eq!(effective_zoom_factor(Some(1.25)), 1.25);
+        assert_eq!(effective_zoom_factor(Some(1.5)), 1.5);
+        assert_eq!(effective_zoom_factor(Some(2.0)), 2.0);
     }
 
     #[test]
-    fn effective_zoom_factor_default_is_auto() {
-        assert_eq!(effective_zoom_factor(UiScale::default()), 1.0);
+    fn old_ui_scale_enum_migrates_without_data_loss() {
+        let auto: Saved = serde_json::from_str(r#"{"ui_scale":"Auto"}"#).unwrap();
+        let s125: Saved = serde_json::from_str(r#"{"ui_scale":"S125"}"#).unwrap();
+        let s150: Saved = serde_json::from_str(r#"{"ui_scale":"S150"}"#).unwrap();
+        let s200: Saved = serde_json::from_str(r#"{"ui_scale":"S200"}"#).unwrap();
+        assert_eq!(auto.ui_scale, None);
+        assert_eq!(s125.ui_scale, Some(1.25));
+        assert_eq!(s150.ui_scale, Some(1.5));
+        assert_eq!(s200.ui_scale, Some(2.0));
+
+        let relative: Saved = serde_json::from_str(r#"{"ui_scale":1.5}"#).unwrap();
+        assert_eq!(relative.ui_scale, Some(1.5));
+        let nullish: Saved = serde_json::from_str(r#"{"ui_scale":null}"#).unwrap();
+        assert_eq!(nullish.ui_scale, None);
+        let bad: Saved = serde_json::from_str(r#"{"ui_scale":99.0}"#).unwrap();
+        assert_eq!(bad.ui_scale, Some(crate::scale::RELATIVE_MAX));
     }
 }
