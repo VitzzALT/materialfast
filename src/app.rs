@@ -3,19 +3,21 @@ use crate::auth;
 use crate::discord::{Discord, Headline};
 use crate::expressive;
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
-use crate::media::Media;
-use crate::playback::{self, Playback, Replaced, Signal};
-use crate::player::{Player, Speaker, Status};
-use crate::tray::{self, Closing, Tray};
-use crate::translate;
-use crate::ui;
-use crate::update::{self, Plan};
-use crate::wake;
 use crate::library::{
     self, Catalog, DropTarget, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarEntry, SidebarLayout, SidebarMode,
     SidebarSlot, usable_sidebar_width,
 };
-use crate::ytm::{Account, Client, Item, Layout, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST};
+use crate::media::Media;
+use crate::playback::{self, Playback, Replaced, Signal};
+use crate::player::{Player, Speaker, Status};
+use crate::translate;
+use crate::tray::{self, Closing, Tray};
+use crate::ui;
+use crate::update::{self, Plan};
+use crate::wake;
+use crate::ytm::{
+    Account, Client, Item, Layout, LibraryParts, LibrarySource, Lyrics, Page, QUICK_PICKS, Section, Target, VIDEO_FRAME_HOST,
+};
 use crate::{APP_NAME, VERSION};
 use eframe::egui::{self, Key, Modifiers, PointerButton};
 use serde::{Deserialize, Serialize};
@@ -109,7 +111,11 @@ pub fn recent_items(items: &[Item], filter: &str) -> Vec<Item> {
 }
 
 pub fn usable_queue_width(width: f32) -> f32 {
-    if width.is_nan() { QUEUE_WIDTH_DEFAULT } else { width.clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX) }
+    if width.is_nan() {
+        QUEUE_WIDTH_DEFAULT
+    } else {
+        width.clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX)
+    }
 }
 
 fn queue_toggle(queue_open: bool, lyrics_open: bool) -> (bool, bool) {
@@ -435,8 +441,12 @@ pub enum Action {
     ToggleFolder(String),
     OpenFolderEditor(Option<String>),
     CloseFolderEditor,
-    SaveFolder { id: Option<String>, name: String, color: u8 },
-    SetFolderColor(String, u8),
+    SaveFolder {
+        id: Option<String>,
+        name: String,
+        color: crate::library::FolderColor,
+    },
+    SetFolderColor(String, crate::library::FolderColor),
     DeleteFolder(String),
     AddToFolder(String, Item),
     RemoveFromFolder(String, String),
@@ -525,7 +535,8 @@ pub enum Translation {
 pub struct FolderEditor {
     pub id: Option<String>,
     pub name: String,
-    pub color: u8,
+    pub color: crate::library::FolderColor,
+    pub hex_draft: String,
     pub focus: bool,
 }
 
@@ -699,7 +710,9 @@ impl App {
         wake::point_at_window(cc.egui_ctx.clone());
         let mut saved = starting_state(cc);
         let returning_user = saved.account.is_some() || !saved.pinned.is_empty() || !saved.recent.is_empty() || !saved.liked.is_empty();
-        saved.sidebar.migrate_with_library_order(&saved.pinned, returning_user, &saved.library_order);
+        saved
+            .sidebar
+            .migrate_with_library_order(&saved.pinned, returning_user, &saved.library_order);
         saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
         saved.queue_width = usable_queue_width(saved.queue_width);
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
@@ -1027,9 +1040,10 @@ impl App {
         let fit = self.relative_fit();
         let options: Vec<f32> = crate::scale::RELATIVE.into_iter().filter(|scale| *scale <= fit + 0.01).collect();
         let current = self.saved.ui_scale.unwrap_or(1.0);
-        let at = options.iter().position(|scale| (*scale - current).abs() < 0.01).unwrap_or_else(|| {
-            options.iter().rposition(|scale| *scale <= current + 0.01).unwrap_or(0)
-        });
+        let at = options
+            .iter()
+            .position(|scale| (*scale - current).abs() < 0.01)
+            .unwrap_or_else(|| options.iter().rposition(|scale| *scale <= current + 0.01).unwrap_or(0));
         let next = (at as i32 + direction as i32).clamp(0, options.len().saturating_sub(1) as i32) as usize;
         if let Some(scale) = options.get(next).copied() {
             self.saved.ui_scale = Some(scale);
@@ -1048,7 +1062,9 @@ impl App {
     }
 
     fn settle_section(&mut self, route: Route, at: usize, target: Target, items: Vec<Item>) {
-        let Some(Load::Ready(page)) = self.pages.get_mut(&route) else { return };
+        let Some(Load::Ready(page)) = self.pages.get_mut(&route) else {
+            return;
+        };
         if let Some(section) = page.sections.get_mut(at) {
             if section.all.as_ref() == Some(&target) {
                 section.items = items;
@@ -1270,7 +1286,9 @@ impl App {
                         }
                     }
                     self.library = library::merge_library(&self.library, parts);
-                    self.saved.sidebar.reconcile(&self.saved.pinned, &self.library, &self.library_loaded);
+                    self.saved
+                        .sidebar
+                        .reconcile(&self.saved.pinned, &self.library, &self.library_loaded);
                     self.rebuild_catalog();
                 }
                 Event::FullSection(route, at, target, items) => self.settle_section(route, at, target, items),
@@ -1278,7 +1296,11 @@ impl App {
                     let lines = match found {
                         Ok(lines) => lines,
                         Err(failure) => {
-                            if self.translation.as_ref().is_some_and(|(song, lang, _)| song == &video_id && lang == &target) {
+                            if self
+                                .translation
+                                .as_ref()
+                                .is_some_and(|(song, lang, _)| song == &video_id && lang == &target)
+                            {
                                 self.translation = Some((video_id, target, Translation::Failed(failure)));
                             }
                             continue;
@@ -1290,7 +1312,11 @@ impl App {
                             self.translations.remove(&oldest);
                         }
                     }
-                    if self.translation.as_ref().is_some_and(|(song, lang, _)| song == &video_id && lang == &target) {
+                    if self
+                        .translation
+                        .as_ref()
+                        .is_some_and(|(song, lang, _)| song == &video_id && lang == &target)
+                    {
                         self.translation = Some((video_id, target, Translation::Ready(lines)));
                     }
                 }
@@ -1642,7 +1668,21 @@ impl App {
                 self.ctx.copy_text(link);
                 self.notify("Copied share link");
             }
-            Action::Pin(item) => toggle(&mut self.saved.pinned, item),
+            Action::Pin(item) => {
+                let was_saved = self.saved.pinned.iter().any(|known| known.key() == item.key());
+                toggle(&mut self.saved.pinned, item.clone());
+                self.rebuild_catalog();
+                if was_saved {
+                    if !self.library.iter().any(|remote| remote.browse_id == item.browse_id) {
+                        self.saved.sidebar.unpin_item(&item.browse_id);
+                    }
+                    self.notify("Removed from library");
+                } else {
+                    let action = (!self.saved.sidebar.shows_in_sidebar(&item.browse_id))
+                        .then_some(("Add to sidebar", Action::ToggleSidebarPin(item)));
+                    self.offer("Saved to library", action, NOTICE_TIME);
+                }
+            }
             Action::ToggleQueue => {
                 let (queue_open, lyrics_open) = queue_toggle(self.saved.queue_open, self.saved.lyrics_open);
                 self.saved.queue_open = queue_open;
@@ -1800,17 +1840,30 @@ impl App {
                 }
             }
             Action::SidebarFilterChanged(filter) => self.sidebar_filter = filter,
-            Action::SidebarReorder(slot, target) => { let catalog = self.catalog(); let _ = self.saved.sidebar.reorder(&slot, target, catalog.as_ref()); },
-            Action::SidebarMoveStep(slot, delta) => { let catalog = self.catalog(); self.saved.sidebar.move_step(&slot, delta, catalog.as_ref()); },
+            Action::SidebarReorder(slot, target) => {
+                let catalog = self.catalog();
+                let _ = self.saved.sidebar.reorder(&slot, target, catalog.as_ref());
+            }
+            Action::SidebarMoveStep(slot, delta) => {
+                let catalog = self.catalog();
+                self.saved.sidebar.move_step(&slot, delta, catalog.as_ref());
+            }
             Action::SidebarReset => self.saved.sidebar.reset_sidebar(),
             Action::ToggleFolder(id) => self.saved.sidebar.toggle_folder_open(&id),
             Action::OpenFolderEditor(id) => {
                 let (name, color) = id
                     .as_ref()
                     .and_then(|id| self.saved.sidebar.folder(id))
-                    .map(|f| (f.name.clone(), f.color))
-                    .unwrap_or_else(|| (String::new(), 0));
-                self.folder_editor = Some(FolderEditor { id, name, color, focus: true });
+                    .map(|f| (f.name.clone(), f.color.clone()))
+                    .unwrap_or_else(|| (String::new(), crate::library::FolderColor::default()));
+                let hex_draft = color.as_hex().unwrap_or_default().to_owned();
+                self.folder_editor = Some(FolderEditor {
+                    id,
+                    name,
+                    color,
+                    hex_draft,
+                    focus: true,
+                });
             }
             Action::CloseFolderEditor => self.folder_editor = None,
             Action::SaveFolder { id, name, color } => {
@@ -1827,10 +1880,25 @@ impl App {
                 self.folder_editor = None;
             }
             Action::SetFolderColor(id, color) => self.saved.sidebar.set_folder_color(&id, color),
-            Action::DeleteFolder(id) => { self.saved.sidebar.delete_folder(&id); self.rebuild_catalog(); }
-            Action::AddToFolder(folder_id, item) => { self.saved.sidebar.add_to_folder(&folder_id, &item); self.rebuild_catalog(); }
-            Action::RemoveFromFolder(folder_id, browse_id) => { self.saved.sidebar.remove_from_folder(&folder_id, &browse_id); self.rebuild_catalog(); }
-            Action::OpenTagEditor(item) => self.tag_editor = Some(TagEditor { item, draft: String::new(), focus: true }),
+            Action::DeleteFolder(id) => {
+                self.saved.sidebar.delete_folder(&id);
+                self.rebuild_catalog();
+            }
+            Action::AddToFolder(folder_id, item) => {
+                self.saved.sidebar.add_to_folder(&folder_id, &item);
+                self.rebuild_catalog();
+            }
+            Action::RemoveFromFolder(folder_id, browse_id) => {
+                self.saved.sidebar.remove_from_folder(&folder_id, &browse_id);
+                self.rebuild_catalog();
+            }
+            Action::OpenTagEditor(item) => {
+                self.tag_editor = Some(TagEditor {
+                    item,
+                    draft: String::new(),
+                    focus: true,
+                })
+            }
             Action::CloseTagEditor => self.tag_editor = None,
             Action::AddTag(browse_id, tag) => self.saved.sidebar.add_tag(&browse_id, &tag),
             Action::RemoveTag(browse_id, tag) => self.saved.sidebar.remove_tag(&browse_id, &tag),
@@ -1842,7 +1910,9 @@ impl App {
             Action::QueueWidth(width) => self.saved.queue_width = usable_queue_width(width),
             Action::TranslateLyrics(enabled) => {
                 self.saved.lyrics_translated = enabled;
-                if !enabled { self.translation = None; }
+                if !enabled {
+                    self.translation = None;
+                }
             }
             Action::TranslationLanguage(language) => {
                 self.saved.translation_language = language;
@@ -1858,7 +1928,10 @@ impl App {
             }
             Action::BetaUpdates(enabled) => self.saved.beta_updates = enabled,
             Action::StayOnBeta => self.saved.beta_stay = true,
-            Action::LeaveBeta => { self.saved.beta_updates = false; self.saved.beta_stay = false; }
+            Action::LeaveBeta => {
+                self.saved.beta_updates = false;
+                self.saved.beta_stay = false;
+            }
         }
     }
 }
@@ -1957,7 +2030,11 @@ impl eframe::App for App {
             let pixels = native.unwrap_or(1.0);
             self.monitor_fit = Some(crate::scale::largest_fit((monitor.x * pixels, monitor.y * pixels)));
         }
-        let desired_zoom = self.ui_scale().zip(native).map(|(absolute, native)| absolute / native).unwrap_or(1.0);
+        let desired_zoom = self
+            .ui_scale()
+            .zip(native)
+            .map(|(absolute, native)| absolute / native)
+            .unwrap_or(1.0);
         if self.applied_zoom_factor != Some(desired_zoom) {
             ctx.set_zoom_factor(desired_zoom);
             self.applied_zoom_factor = Some(desired_zoom);

@@ -10,8 +10,6 @@ mod library;
 mod media;
 mod motion;
 mod opus;
-mod scale;
-mod translate;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -19,9 +17,11 @@ mod parked;
 mod playback;
 mod player;
 mod romanize;
+mod scale;
 mod session;
 mod spectrum;
 mod theme;
+mod translate;
 mod tray;
 mod ui;
 mod update;

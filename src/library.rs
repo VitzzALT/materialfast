@@ -12,6 +12,65 @@ pub const SIDEBAR_WIDTH_MAX: f32 = 360.0;
 pub const SIDEBAR_COLLAPSED_WIDTH: f32 = 72.0;
 pub const FOLDER_COLORS: usize = 6;
 
+/// Folder color value. `Legacy` preserves the old dynamic theme-slot behavior
+/// (u8 index resolved against the current theme). `Hex` stores a concrete
+/// #RRGGBB color chosen by the user. Untagged serde keeps backward compat:
+/// old configs serialize/deserialize legacy values as plain JSON numbers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FolderColor {
+    Legacy(u8),
+    Hex(String),
+}
+
+impl Default for FolderColor {
+    fn default() -> Self {
+        Self::Legacy(0)
+    }
+}
+
+impl FolderColor {
+    pub fn legacy(index: u8) -> Self {
+        Self::Legacy(index % FOLDER_COLORS as u8)
+    }
+
+    pub fn from_hex(input: &str) -> Option<Self> {
+        let hex = normalize_hex(input)?;
+        Some(Self::Hex(hex))
+    }
+
+    pub fn as_hex(&self) -> Option<&str> {
+        match self {
+            Self::Hex(hex) => Some(hex.as_str()),
+            Self::Legacy(_) => None,
+        }
+    }
+
+    pub fn is_legacy(&self) -> bool {
+        matches!(self, Self::Legacy(_))
+    }
+}
+
+pub fn normalize_hex(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("#{}", digits.to_ascii_uppercase()))
+}
+
+pub fn parse_hex_color(input: &str) -> Option<(u8, u8, u8)> {
+    let normalized = normalize_hex(input)?;
+    let digits = &normalized[1..];
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(((value >> 16) as u8, (value >> 8) as u8, value as u8))
+}
+
+pub fn rgb_to_hex(r: u8, g: u8, b: u8) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ItemKind {
     Playlist,
@@ -221,7 +280,7 @@ pub struct Folder {
     pub name: String,
     pub items: Vec<String>,
     pub open: bool,
-    pub color: u8,
+    pub color: FolderColor,
 }
 
 impl Default for Folder {
@@ -231,7 +290,7 @@ impl Default for Folder {
             name: String::new(),
             items: Vec::new(),
             open: true,
-            color: 0,
+            color: FolderColor::default(),
         }
     }
 }
@@ -597,7 +656,7 @@ impl SidebarLayout {
             name: title,
             items: Vec::new(),
             open: true,
-            color: 0,
+            color: FolderColor::default(),
         });
         self.entries.insert(0, SidebarEntry::Folder(id.clone()));
         id
@@ -613,10 +672,17 @@ impl SidebarLayout {
         }
     }
 
-    pub fn set_folder_color(&mut self, folder_id: &str, color: u8) {
+    pub fn set_folder_color(&mut self, folder_id: &str, color: FolderColor) {
         if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == folder_id) {
-            folder.color = color % FOLDER_COLORS as u8;
+            folder.color = match color {
+                FolderColor::Legacy(index) => FolderColor::legacy(index),
+                FolderColor::Hex(hex) => FolderColor::from_hex(&hex).unwrap_or_else(|| folder.color.clone()),
+            };
         }
+    }
+
+    pub fn set_folder_color_legacy(&mut self, folder_id: &str, color: u8) {
+        self.set_folder_color(folder_id, FolderColor::legacy(color));
     }
 
     pub fn toggle_folder_open(&mut self, folder_id: &str) {
@@ -1700,12 +1766,20 @@ mod tests {
         assert_eq!(layout.entries[0], SidebarEntry::Item("MPREb_3".into()));
         assert_eq!(layout.entries[1], SidebarEntry::Item("VL1".into()));
         // folder and remaining item appended, folder preserved
-        assert!(layout.entries.iter().any(|e| matches!(e, SidebarEntry::Folder(id) if id == &folder)));
+        assert!(
+            layout
+                .entries
+                .iter()
+                .any(|e| matches!(e, SidebarEntry::Folder(id) if id == &folder))
+        );
         assert!(layout.entries.iter().any(|e| matches!(e, SidebarEntry::Item(id) if id == "VL2")));
         // no duplicates
         let mut seen = std::collections::HashSet::new();
         for e in &layout.entries {
-            let k = match e { SidebarEntry::Item(id) => id.clone(), SidebarEntry::Folder(id) => format!("folder:{id}") };
+            let k = match e {
+                SidebarEntry::Item(id) => id.clone(),
+                SidebarEntry::Folder(id) => format!("folder:{id}"),
+            };
             assert!(seen.insert(k), "duplicate entry");
         }
     }
@@ -1720,5 +1794,61 @@ mod tests {
         let legacy = vec!["UC4".to_owned(), "VL1".to_owned()];
         layout.migrate_with_library_order(&[], false, &legacy);
         assert_eq!(root_ids(&layout), ["UC4", "VL1"]);
+    }
+
+    #[test]
+    fn folder_color_legacy_roundtrips_as_json_number() {
+        let folder = Folder {
+            id: "f1".into(),
+            name: "Test".into(),
+            items: vec![],
+            open: true,
+            color: FolderColor::Legacy(2),
+        };
+        let json = serde_json::to_string(&folder).unwrap();
+        assert!(json.contains("\"color\":2"));
+        let back: Folder = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.color, FolderColor::Legacy(2));
+    }
+
+    #[test]
+    fn folder_color_hex_roundtrips_and_normalizes() {
+        let folder = Folder {
+            id: "f1".into(),
+            name: "Test".into(),
+            items: vec![],
+            open: true,
+            color: FolderColor::Hex("#AABBCC".into()),
+        };
+        let json = serde_json::to_string(&folder).unwrap();
+        assert!(json.contains("\"color\":\"#AABBCC\""));
+        let back: Folder = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.color, FolderColor::Hex("#AABBCC".into()));
+    }
+
+    #[test]
+    fn folder_color_legacy_json_number_still_deserializes() {
+        let json = r#"{"id":"f1","name":"Old","items":[],"open":true,"color":3}"#;
+        let folder: Folder = serde_json::from_str(json).unwrap();
+        assert_eq!(folder.color, FolderColor::Legacy(3));
+    }
+
+    #[test]
+    fn normalize_hex_accepts_and_rejects_expected_values() {
+        assert_eq!(normalize_hex("#aabbcc"), Some("#AABBCC".into()));
+        assert_eq!(normalize_hex("AABBCC"), Some("#AABBCC".into()));
+        assert_eq!(normalize_hex("  #1a2b3c  "), Some("#1A2B3C".into()));
+        assert_eq!(normalize_hex("#GGHHII"), None);
+        assert_eq!(normalize_hex("#12345"), None);
+        assert_eq!(normalize_hex("#1234567"), None);
+        assert_eq!(normalize_hex(""), None);
+        assert_eq!(normalize_hex("red"), None);
+    }
+
+    #[test]
+    fn parse_hex_color_returns_rgb() {
+        assert_eq!(parse_hex_color("#FF0000"), Some((255, 0, 0)));
+        assert_eq!(parse_hex_color("#00ff7a"), Some((0, 255, 122)));
+        assert_eq!(parse_hex_color("bad"), None);
     }
 }

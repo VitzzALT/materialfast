@@ -368,7 +368,9 @@ impl Track {
         Self::open_stream(yt, stream, video_id, generation, shared)
             .map_err(ytm::StreamError::from)
             .or_else(|message| match fallback {
-                Some(aac) if !message.unavailable => Self::open_stream(yt, *aac, video_id, generation, shared).map_err(ytm::StreamError::from),
+                Some(aac) if !message.unavailable => {
+                    Self::open_stream(yt, *aac, video_id, generation, shared).map_err(ytm::StreamError::from)
+                }
                 Some(_) | None => Err(message),
             })
     }
