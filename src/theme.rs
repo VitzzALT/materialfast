@@ -68,22 +68,53 @@ fn hue_shift(color: Color32, degrees: f32) -> Color32 {
     Color32::from(shifted)
 }
 
-fn luminance(color: Color32) -> f32 {
+pub(crate) fn luminance(color: Color32) -> f32 {
     let linear = eframe::egui::Rgba::from(color);
     0.2126 * linear.r() + 0.7152 * linear.g() + 0.0722 * linear.b()
 }
 
-fn contrast(first: Color32, second: Color32) -> f32 {
+pub(crate) fn contrast(first: Color32, second: Color32) -> f32 {
     let (first, second) = (luminance(first), luminance(second));
     let (light, dark) = if first > second { (first, second) } else { (second, first) };
     (light + 0.05) / (dark + 0.05)
 }
 
-fn readable(paint: Color32, light: Color32, dark: Color32) -> Color32 {
+pub(crate) fn readable(paint: Color32, light: Color32, dark: Color32) -> Color32 {
     if contrast(paint, light) >= contrast(paint, dark) {
         light
     } else {
         dark
+    }
+}
+
+/// Composes a premultiplied-alpha `color` over `surface` (alpha blending).
+pub(crate) fn compose_over(color: Color32, surface: Color32) -> Color32 {
+    let a = color.a() as f32 / 255.0;
+    let inv = 1.0 - a;
+    Color32::from_rgb(
+        (color.r() as f32 + inv * surface.r() as f32).clamp(0.0, 255.0) as u8,
+        (color.g() as f32 + inv * surface.g() as f32).clamp(0.0, 255.0) as u8,
+        (color.b() as f32 + inv * surface.b() as f32).clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Returns a secondary/description color with contrast >= 4.5:1 over `surface`.
+pub(crate) fn description_on(surface: Color32) -> Color32 {
+    let c = compose_over(muted(), surface);
+    if contrast(c, surface) >= 4.5 {
+        c
+    } else {
+        readable(c, text(), surface)
+    }
+}
+
+/// Returns a disabled title color with contrast >= 3:1 over `surface`.
+pub(crate) fn disabled_title_on(surface: Color32) -> Color32 {
+    let c = compose_over(muted(), surface);
+    if contrast(c, surface) >= 3.0 {
+        c
+    } else {
+        readable(c, text(), surface)
     }
 }
 
@@ -1116,6 +1147,38 @@ mod tests {
             assert!(
                 contrast(palette.tertiary_container, palette.on_tertiary_container) >= 4.5,
                 "tertiary container {accent:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn description_color_has_min_45_contrast() {
+        let dark = Palette::ORIGINAL;
+        for surface in [dark.base, dark.panel, dark.raised, dark.floating] {
+            let c = description_on(surface);
+            assert!(
+                contrast(c, surface) >= 4.5,
+                "description contrast {:.2} < 4.5: c={:02X}{:02X}{:02X} surf={:02X}{:02X}{:02X}",
+                contrast(c, surface),
+                c.r(),
+                c.g(),
+                c.b(),
+                surface.r(),
+                surface.g(),
+                surface.b()
+            );
+        }
+    }
+
+    #[test]
+    fn disabled_title_has_min_3_contrast() {
+        let dark = Palette::ORIGINAL;
+        for surface in [dark.base, dark.panel, dark.raised] {
+            let c = disabled_title_on(surface);
+            assert!(
+                contrast(c, surface) >= 3.0,
+                "disabled title contrast {:.2} < 3.0 over surface",
+                contrast(c, surface)
             );
         }
     }
