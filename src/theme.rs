@@ -100,21 +100,33 @@ pub(crate) fn compose_over(color: Color32, surface: Color32) -> Color32 {
 
 /// Returns a secondary/description color with contrast >= 4.5:1 over `surface`.
 pub(crate) fn description_on(surface: Color32) -> Color32 {
-    let c = compose_over(muted(), surface);
-    if contrast(c, surface) >= 4.5 {
-        c
-    } else {
-        readable(c, text(), surface)
-    }
+    description_on_in(get(), surface)
+}
+
+fn description_on_in(palette: Palette, surface: Color32) -> Color32 {
+    ensure_contrast(compose_over(palette.muted, surface), palette.text, surface, 4.5)
 }
 
 /// Returns a disabled title color with contrast >= 3:1 over `surface`.
 pub(crate) fn disabled_title_on(surface: Color32) -> Color32 {
-    let c = compose_over(muted(), surface);
-    if contrast(c, surface) >= 3.0 {
-        c
+    disabled_title_on_in(get(), surface)
+}
+
+fn disabled_title_on_in(palette: Palette, surface: Color32) -> Color32 {
+    ensure_contrast(compose_over(palette.muted, surface), palette.text, surface, 3.0)
+}
+
+fn ensure_contrast(color: Color32, text: Color32, surface: Color32, target: f32) -> Color32 {
+    if contrast(color, surface) >= target {
+        return color;
+    }
+    if contrast(text, surface) >= target {
+        return text;
+    }
+    if contrast(Color32::WHITE, surface) >= contrast(Color32::BLACK, surface) {
+        Color32::WHITE
     } else {
-        readable(c, text(), surface)
+        Color32::BLACK
     }
 }
 
@@ -1151,35 +1163,104 @@ mod tests {
         }
     }
 
+    fn parsed_palette(
+        surface: &str,
+        lowest: &str,
+        high: &str,
+        highest: &str,
+        on: &str,
+        variant: &str,
+        outline: &str,
+        primary: &str,
+        dark: bool,
+    ) -> Palette {
+        let scheme = format!(
+            "{{\"surface\":\"{surface}\",\"surfaceContainerLowest\":\"{lowest}\",\"surfaceContainerHigh\":\"{high}\",\
+             \"surfaceContainerHighest\":\"{highest}\",\"onSurface\":\"{on}\",\"onSurfaceVariant\":\"{variant}\",\
+             \"outline\":\"{outline}\",\"primary\":\"{primary}\",\"onPrimary\":\"{on}\"}}"
+        );
+        let json = format!("{{\"dark\":{scheme},\"light\":{scheme},\"is_dark\":{dark}}}");
+        parse(&json).expect("complete test palette")
+    }
+
+    fn test_palettes() -> Vec<(&'static str, Palette)> {
+        vec![
+            ("original-dark", Palette::ORIGINAL),
+            (
+                "matugen-light",
+                parsed_palette(
+                    "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
+                ),
+            ),
+            (
+                "matugen-dark-blue",
+                parsed_palette(
+                    "#111827", "#080B12", "#1F2937", "#283341", "#E5E7EB", "#9CA3AF", "#6B7280", "#8AB4F8", true,
+                ),
+            ),
+            ("windows-orange", windows_palette((0xF4, 0x62, 0x3F))),
+            ("windows-violet", windows_palette((0x67, 0x50, 0xA4))),
+        ]
+    }
+
+    fn surfaces(palette: Palette) -> [(&'static str, Color32); 4] {
+        [
+            ("base", palette.base),
+            ("panel", palette.panel),
+            ("raised", palette.raised),
+            ("floating", palette.floating),
+        ]
+    }
+
     #[test]
     fn description_color_has_min_45_contrast() {
-        let dark = Palette::ORIGINAL;
-        for surface in [dark.base, dark.panel, dark.raised, dark.floating] {
-            let c = description_on(surface);
-            assert!(
-                contrast(c, surface) >= 4.5,
-                "description contrast {:.2} < 4.5: c={:02X}{:02X}{:02X} surf={:02X}{:02X}{:02X}",
-                contrast(c, surface),
-                c.r(),
-                c.g(),
-                c.b(),
-                surface.r(),
-                surface.g(),
-                surface.b()
-            );
+        for (name, palette) in test_palettes() {
+            for (surface_name, surface) in surfaces(palette) {
+                let c = description_on_in(palette, surface);
+                assert!(
+                    contrast(c, surface) >= 4.5,
+                    "{name}/{surface_name}: description contrast {:.2} < 4.5: c={:02X}{:02X}{:02X} surf={:02X}{:02X}{:02X}",
+                    contrast(c, surface),
+                    c.r(),
+                    c.g(),
+                    c.b(),
+                    surface.r(),
+                    surface.g(),
+                    surface.b()
+                );
+            }
         }
     }
 
     #[test]
     fn disabled_title_has_min_3_contrast() {
-        let dark = Palette::ORIGINAL;
-        for surface in [dark.base, dark.panel, dark.raised] {
-            let c = disabled_title_on(surface);
-            assert!(
-                contrast(c, surface) >= 3.0,
-                "disabled title contrast {:.2} < 3.0 over surface",
-                contrast(c, surface)
-            );
+        for (name, palette) in test_palettes() {
+            for (surface_name, surface) in surfaces(palette) {
+                let c = disabled_title_on_in(palette, surface);
+                assert!(
+                    contrast(c, surface) >= 3.0,
+                    "{name}/{surface_name}: disabled title contrast {:.2} < 3.0",
+                    contrast(c, surface)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn settings_contrast_ratios_before_and_after() {
+        eprintln!("palette/surface        description before -> after   disabled before -> after");
+        for (name, palette) in test_palettes() {
+            for (surface_name, surface) in surfaces(palette) {
+                let before_description = contrast(compose_over(palette.faint, surface), surface);
+                let after_description = contrast(description_on_in(palette, surface), surface);
+                let before_disabled = contrast(compose_over(palette.muted, surface), surface);
+                let after_disabled = contrast(disabled_title_on_in(palette, surface), surface);
+                eprintln!(
+                    "{name:17}/{surface_name:8} {before_description:>10.2} -> {after_description:<10.2} {before_disabled:>10.2} -> {after_disabled:<10.2}"
+                );
+                assert!(after_description >= 4.5);
+                assert!(after_disabled >= 3.0);
+            }
         }
     }
 }
