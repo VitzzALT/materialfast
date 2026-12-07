@@ -3569,9 +3569,10 @@ fn section(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) -> Rect {
     let top = ui.cursor().top();
     let left = ui.cursor().left() + (full - width) / 2.0;
     let background = ui.painter().add(Shape::Noop);
-    let region = Rect::from_min_size(pos2(left, top), vec2(width, ui.available_height().max(1.0)));
+    let height_hint = ui.clip_rect().height().max(2.0 * CARD_PAD + 1.0);
+    let region = Rect::from_min_size(pos2(left, top), vec2(width, height_hint));
     let mut inner = ui.new_child(UiBuilder::new().id_salt(title).max_rect(region.shrink(CARD_PAD)));
-    inner.set_clip_rect(region.intersect(ui.clip_rect()));
+    inner.set_clip_rect(ui.clip_rect());
     body(&mut inner);
     let height = inner.min_rect().height() + 2.0 * CARD_PAD;
     let card = Rect::from_min_size(pos2(left, top), vec2(width, height));
@@ -9246,6 +9247,48 @@ mod tests {
                 assert_eq!(drawn.len(), 4);
                 assert_card_fits(card, &drawn, expected, &format!("overlay {width} scale {scale}"));
             }
+        }
+    }
+
+    #[test]
+    fn cards_are_not_clipped_to_the_remaining_scroll_viewport() {
+        use std::{cell::RefCell, rc::Rc};
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let captured = seen.clone();
+        let heights = Rc::new(RefCell::new(Vec::new()));
+        let measured = heights.clone();
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let viewport = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), 220.0));
+                let mut host = ui.new_child(UiBuilder::new().max_rect(viewport));
+                host.set_clip_rect(viewport);
+                egui::ScrollArea::vertical().auto_shrink(false).show(&mut host, |ui| {
+                    for index in 0..5 {
+                        let title = format!("Card {index}");
+                        let card = section(ui, &title, |ui| {
+                            captured.borrow_mut().push((ui.clip_rect(), ui.available_width()));
+                            for _ in 0..4 {
+                                ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::hover());
+                            }
+                        });
+                        measured.borrow_mut().push(card.height());
+                    }
+                });
+            });
+        });
+        let seen = seen.borrow();
+        let heights = heights.borrow();
+        assert_eq!(seen.len(), 5);
+        assert_eq!(heights.len(), 5);
+        for ((clip, width), height) in seen.iter().zip(heights.iter()) {
+            assert!(clip.height() >= 200.0, "card content clipped to {:.1}px", clip.height());
+            assert!(*width > 0.0, "card content has no width");
+            assert!(
+                (height - (4.0 * SETTING_ROW + 2.0 * CARD_PAD)).abs() <= 1.0,
+                "card collapsed to {height:.1}px inside the scroll area"
+            );
         }
     }
 
