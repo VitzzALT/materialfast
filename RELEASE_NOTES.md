@@ -1,3 +1,4 @@
+- Settings rows now use one consistent text style and wrap their descriptions, including at 75% zoom.
 - Settings cards now fit their contents at every text size, with hotkey and overlay descriptions that no longer overlap or get cut off.
 - The home screen now leads with the song you are playing, followed by recently played songs, a downloads space, favourite songs and your pinned playlists.
 - The sidebar now separates pinned playlists from the rest of your library, and playlists show their artwork as they move into place.

@@ -130,6 +130,11 @@ fn shade(opacity: f32) -> Color32 {
 
 const SETTING_PAD_V: f32 = 10.0;
 const SETTING_ROW_MIN: f32 = 40.0;
+const SETTING_TITLE_SIZE: f32 = 13.5;
+const SETTING_DESC_SIZE: f32 = 11.5;
+const SETTING_DESC_ROWS: usize = 16;
+const SETTING_TEXT_X: f32 = 46.0;
+const SETTING_ICON_X: f32 = 22.0;
 
 // Pure: line height for a settings row given real text galley heights and ui_scale.
 // No pixel offsets; height derives from title + description + padding, scaled.
@@ -137,6 +142,244 @@ fn settings_line_height(scale: f32, title_h: f32, desc_h: f32, has_desc: bool) -
     let pad = SETTING_PAD_V * scale;
     let content = title_h + if has_desc { desc_h + pad * 0.5 } else { 0.0 };
     (2.0 * pad + content).max(SETTING_ROW_MIN * scale)
+}
+
+fn setting_title_font() -> FontId {
+    medium(SETTING_TITLE_SIZE)
+}
+
+fn setting_description_font() -> FontId {
+    sans(SETTING_DESC_SIZE)
+}
+
+fn setting_scale(app: &App) -> f32 {
+    app.saved
+        .ui_scale
+        .unwrap_or(1.0)
+        .clamp(crate::scale::RELATIVE_MIN, crate::scale::RELATIVE_MAX)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingControlKind {
+    Toggle,
+    Value,
+    Slider,
+}
+
+enum SettingControl<'a> {
+    Toggle { on: bool, enabled: bool },
+    Value { text: &'a str, enabled: bool },
+    Slider { value: f32, enabled: bool },
+}
+
+impl SettingControl<'_> {
+    fn kind(&self) -> SettingControlKind {
+        match self {
+            Self::Toggle { .. } => SettingControlKind::Toggle,
+            Self::Value { .. } => SettingControlKind::Value,
+            Self::Slider { .. } => SettingControlKind::Slider,
+        }
+    }
+
+    fn enabled(&self) -> bool {
+        match self {
+            Self::Toggle { enabled, .. } | Self::Value { enabled, .. } | Self::Slider { enabled, .. } => *enabled,
+        }
+    }
+
+    fn interactive(&self) -> bool {
+        self.enabled()
+    }
+
+    fn text_width(&self, width: f32) -> f32 {
+        match self.kind() {
+            SettingControlKind::Toggle => width - 58.0,
+            SettingControlKind::Value => width - 190.0,
+            SettingControlKind::Slider => width - 146.0,
+        }
+    }
+}
+
+struct SettingRow {
+    rect: Rect,
+    response: Response,
+    toggled: bool,
+    slider: Option<f32>,
+}
+
+fn setting_galleys(ui: &Ui, title: &str, description: Option<&str>, text_width: f32, enabled: bool) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    let surface = card_surface();
+    let title_color = if enabled {
+        theme::text()
+    } else {
+        theme::disabled_title_on(surface)
+    };
+    let desc_color = theme::description_on(surface);
+    let title = fit(ui, title, setting_title_font(), title_color, text_width, 1);
+    let description = description.map(|text| fit(ui, text, setting_description_font(), desc_color, text_width, SETTING_DESC_ROWS));
+    (title, description)
+}
+
+fn setting_row_galleys(
+    ui: &Ui,
+    title: &str,
+    description: Option<&str>,
+    width: f32,
+    control: &SettingControl<'_>,
+) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    setting_galleys(ui, title, description, control.text_width(width), control.enabled())
+}
+
+fn setting_row_measure(ui: &Ui, scale: f32, width: f32, title: &str, description: Option<&str>, control: &SettingControl<'_>) -> f32 {
+    let (title, description) = setting_row_galleys(ui, title, description, width, control);
+    settings_line_height(
+        scale,
+        title.size().y,
+        description.as_ref().map_or(0.0, |galley| galley.size().y),
+        description.is_some(),
+    )
+}
+
+fn setting_text_block(
+    ui: &Ui,
+    rect: Rect,
+    symbol: &str,
+    title: Arc<Galley>,
+    description: Option<Arc<Galley>>,
+    enabled: bool,
+    icon_tone: Color32,
+    desc_tint: Color32,
+) -> (f32, f32) {
+    let surface = card_surface();
+    let title_color = if enabled {
+        theme::text()
+    } else {
+        theme::disabled_title_on(surface)
+    };
+    let icon_tone = if enabled { icon_tone } else { icon_tone.gamma_multiply(0.45) };
+    ui.painter().text(
+        pos2(rect.left() + SETTING_ICON_X, rect.center().y),
+        Align2::CENTER_CENTER,
+        symbol,
+        glyph(17.0),
+        icon_tone,
+    );
+    let title_h = title.size().y;
+    let top = if let Some(description) = &description {
+        rect.center().y - (title_h + 2.0 + description.size().y) / 2.0
+    } else {
+        rect.center().y - title_h / 2.0
+    };
+    let left = rect.left() + SETTING_TEXT_X;
+    ui.painter().galley(pos2(left, top), title, title_color);
+    if let Some(description) = description {
+        ui.painter().galley(pos2(left, top + title_h + 2.0), description, desc_tint);
+    }
+    (top, title_h)
+}
+
+fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: Option<&str>, control: SettingControl<'_>) -> SettingRow {
+    let width = ui.available_width();
+    let enabled = control.enabled();
+    let kind = control.kind();
+    let (title_galley, desc_galley) = setting_row_galleys(ui, title, description, width, &control);
+    let row_h = settings_line_height(
+        scale,
+        title_galley.size().y,
+        desc_galley.as_ref().map_or(0.0, |galley| galley.size().y),
+        desc_galley.is_some(),
+    );
+    let sense = if control.interactive() { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(width, row_h), sense);
+    let hover = hover_of(ui, &response);
+    ui.painter()
+        .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
+    let icon_tone = if kind == SettingControlKind::Value {
+        theme::primary()
+    } else {
+        theme::muted().lerp_to_gamma(theme::text(), hover)
+    };
+    let (title_top, title_h) = setting_text_block(
+        ui,
+        rect,
+        symbol,
+        title_galley,
+        desc_galley,
+        enabled,
+        icon_tone,
+        theme::description_on(card_surface()),
+    );
+    let mut toggled = false;
+    let mut slider = None;
+    match control {
+        SettingControl::Toggle { on, enabled } => {
+            let lit = animated_bool(ui.ctx(), response.id.with("switch"), on, HOVER_TIME);
+            let dim = if enabled { 1.0 } else { 0.45 };
+            let track = Rect::from_center_size(pos2(rect.right() - 27.0, rect.center().y), vec2(30.0, 18.0));
+            ui.painter().rect_filled(
+                track,
+                track.height() / 2.0,
+                theme::surface_variant().lerp_to_gamma(theme::primary(), lit).gamma_multiply(dim),
+            );
+            let knob = pos2(egui::lerp(track.left() + 9.0..=track.right() - 9.0, lit), track.center().y);
+            ui.painter().circle_filled(
+                knob,
+                6.0,
+                theme::outline().lerp_to_gamma(theme::on_primary(), lit).gamma_multiply(dim),
+            );
+            toggled = enabled && response.clicked();
+        }
+        SettingControl::Value { text, enabled } => {
+            let tone = if enabled {
+                theme::on_primary_container()
+            } else {
+                theme::on_primary_container().gamma_multiply(0.45)
+            };
+            label(
+                ui,
+                pos2(rect.right() - 22.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                text,
+                setting_title_font(),
+                tone,
+                120.0,
+            );
+        }
+        SettingControl::Slider { value, enabled } => {
+            let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
+            let track_y = title_top + title_h / 2.0;
+            let track = Rect::from_center_size(pos2(rect.right() - 27.0 - SLIDER_WIDTH / 2.0, track_y), vec2(SLIDER_WIDTH, 4.0));
+            let reach = pos2(track.left() + track.width() * fraction, track_y);
+            ui.painter().rect_filled(track, 2.0, veil(0.16));
+            ui.painter()
+                .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme::accent());
+            ui.painter().circle_filled(reach, 7.0, theme::text());
+            label(
+                ui,
+                pos2(track.left() - 14.0, track_y),
+                Align2::RIGHT_CENTER,
+                &format!("{}%", (value * 100.0).round()),
+                sans(12.5),
+                theme::muted(),
+                60.0,
+            );
+            if enabled {
+                let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("slider", title)), Sense::click_and_drag());
+                describe(&grab, title);
+                if let Some(pointer) = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked()) {
+                    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                    slider = Some(egui::lerp(OVERLAY_OPACITY_MIN..=1.0, fraction));
+                }
+            }
+        }
+    }
+    describe(&response, title);
+    SettingRow {
+        rect,
+        response,
+        toggled,
+        slider,
+    }
 }
 
 static FAMILIES: LazyLock<[FontFamily; 5]> =
@@ -1789,11 +2032,14 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
 
 fn switch_row_height(ui: &Ui, scale: f32, width: f32, text: &str, description: Option<&str>) -> f32 {
     if let Some(description) = description {
-        let title_h = fit(ui, text, medium(13.5), theme::text(), width - 58.0, 1).size().y;
-        let desc_h = fit(ui, description, sans(11.5), theme::description_on(card_surface()), width - 58.0, 4)
-            .size()
-            .y;
-        settings_line_height(scale, title_h, desc_h, true)
+        setting_row_measure(
+            ui,
+            scale,
+            width,
+            text,
+            Some(description),
+            &SettingControl::Toggle { on: false, enabled: true },
+        )
     } else {
         SETTING_ROW * scale
     }
@@ -1834,13 +2080,14 @@ fn switch_row(ui: &mut Ui, app: &App, width: f32, symbol: &str, text: &str, desc
 }
 
 fn toggle_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
-    ui.scope(|ui| {
-        if !enabled {
-            ui.disable();
-        }
-        switch_row(ui, app, ui.available_width(), symbol, text, description, on)
-    })
-    .inner
+    toggle_row_at(ui, setting_scale(app), symbol, text, description, on, enabled)
+}
+
+fn toggle_row_at(ui: &mut Ui, scale: f32, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
+    let row = setting_row(ui, scale, symbol, text, description, SettingControl::Toggle { on, enabled });
+    row.response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, text));
+    row.toggled
 }
 
 fn menu_divider(ui: &mut Ui) {
@@ -3600,11 +3847,18 @@ fn keycaps(ui: &Ui, right_center: Pos2, parts: &[String], tint: Color32) -> f32 
     right + 6.0
 }
 
+fn hotkey_text_width(width: f32) -> f32 {
+    (width - 190.0).max(80.0)
+}
+
+fn hotkey_row_galleys(ui: &Ui, name: &str, note: &str, width: f32) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    setting_galleys(ui, name, Some(note), hotkey_text_width(width), true)
+}
+
+#[cfg(test)]
 fn hotkey_row_height(ui: &Ui, scale: f32) -> f32 {
-    let width = (ui.available_width() - 58.0).max(80.0);
-    let title_h = fit(ui, "X", medium(13.5 * scale), theme::text(), width, 1).size().y;
-    let note_h = fit(ui, "X", sans(12.0 * scale), theme::muted(), width, 1).size().y;
-    settings_line_height(scale, title_h, note_h, true)
+    let (title, note) = hotkey_row_galleys(ui, "X", "X", ui.available_width());
+    settings_line_height(scale, title.size().y, note.expect("note galley").size().y, true)
 }
 
 fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut Vec<Action>) {
@@ -3612,25 +3866,25 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
     let sense = if enabled && !portal { Sense::click() } else { Sense::hover() };
     let recording = app.recording == Some(command);
     let taken = app.hotkey_taken.contains(&command);
-
-    let scale = app.saved.ui_scale.unwrap_or(1.0).clamp(1.0, 2.0);
-    let title_font = medium(13.5 * scale);
-    let desc_font = sans(12.0 * scale);
-    let name_galley = fit(
-        ui,
-        command.name(),
-        title_font.clone(),
-        theme::text(),
-        ui.available_width() - 58.0,
-        1,
-    );
+    let scale = setting_scale(app);
     let note = match (recording, taken) {
         (true, _) => "Hold Ctrl, Alt or Shift with a key. Esc cancels, Backspace clears.",
         (false, true) => "In use by another app",
         (false, false) => "",
     };
-    let has_note = !note.is_empty();
-    let row_h = hotkey_row_height(ui, scale);
+    let fallback = if note.is_empty() && !enabled {
+        "Requires Global hotkeys to be enabled."
+    } else {
+        note
+    };
+    let measured = if fallback.is_empty() { "X" } else { fallback };
+    let (title_galley, note_galley) = hotkey_row_galleys(ui, command.name(), measured, ui.available_width());
+    let row_h = settings_line_height(
+        scale,
+        title_galley.size().y,
+        note_galley.as_ref().expect("note galley").size().y,
+        true,
+    );
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), sense);
     let hover = if enabled && !portal { hover_of(ui, &response) } else { 0.0 };
     let lit = animated_bool(ui.ctx(), response.id.with("recording"), recording, HOVER_TIME);
@@ -3643,17 +3897,9 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
     };
-    let tone = theme::muted().lerp_to_gamma(theme::text(), hover);
-    let symbol_y = rect.top() + (row_h - 17.0 * scale) / 2.0;
-    ui.painter().text(
-        pos2(rect.left() + 22.0, symbol_y),
-        Align2::LEFT_CENTER,
-        symbol,
-        glyph(17.0 * scale),
-        tone,
-    );
+    let icon_tone = theme::muted().lerp_to_gamma(theme::text(), hover);
     let edge = pos2(rect.right() - 14.0, rect.center().y);
-    let caps_left = match (recording, app.saved.hotkey_combos[command as usize]) {
+    let _caps_left = match (recording, app.saved.hotkey_combos[command as usize]) {
         _ if portal => match hotkeys::portal_trigger(command) {
             Some(trigger) => keycaps(ui, edge, &trigger.split('+').map(str::to_owned).collect::<Vec<_>>(), theme::text()),
             None => label(
@@ -3661,85 +3907,52 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
                 edge,
                 Align2::RIGHT_CENTER,
                 "Set in system settings",
-                sans(13.0 * scale),
+                sans(12.5),
                 theme::faint(),
-                160.0 * scale,
+                160.0,
             )
             .left(),
         },
         (true, _) => keycaps(ui, edge, &["Press keys\u{2026}".to_owned()], theme::accent()),
         (false, Some(combo)) => keycaps(ui, edge, &combo.parts(), theme::text()),
-        (false, None) => label(
-            ui,
-            edge,
-            Align2::RIGHT_CENTER,
-            "Not set",
-            sans(13.0 * scale),
-            theme::faint(),
-            120.0 * scale,
-        )
-        .left(),
+        (false, None) => label(ui, edge, Align2::RIGHT_CENTER, "Not set", sans(12.5), theme::faint(), 120.0).left(),
     };
-    let shown = animated_bool(ui.ctx(), response.id.with("note"), has_note, HOVER_TIME);
-    let left = rect.left() + 46.0;
-    let width = (caps_left - rect.left() - 58.0).max(80.0);
-    let pad = SETTING_PAD_V * scale;
-    let title_y = rect.top() + pad;
-    label(
-        ui,
-        pos2(left, title_y),
-        Align2::LEFT_CENTER,
-        command.name(),
-        title_font,
-        theme::text(),
-        width,
-    );
-    let note_color = if taken && !recording {
+    let shown = animated_bool(ui.ctx(), response.id.with("note"), !note.is_empty(), HOVER_TIME);
+    let note_tone = if taken && !recording {
         theme::accent()
     } else {
         theme::description_on(card_surface())
     };
-    let desc_y = title_y + name_galley.size().y + pad * 0.5;
-    if shown > 0.0 {
-        label(
-            ui,
-            pos2(left, desc_y),
-            Align2::LEFT_CENTER,
-            note,
-            desc_font.clone(),
-            note_color.gamma_multiply(shown),
-            width,
-        );
-    }
+    let visible_note = if fallback.is_empty() || (shown <= 0.0 && !note.is_empty()) {
+        None
+    } else {
+        note_galley
+    };
+    let desc_tint = if note.is_empty() {
+        note_tone
+    } else {
+        note_tone.gamma_multiply(shown)
+    };
+    let (_, _) = setting_text_block(ui, rect, symbol, title_galley, visible_note, true, icon_tone, desc_tint);
     if enabled {
         describe(&response, command.name());
         if response.clicked() {
             out.push(Action::Record((!recording).then_some(command)));
         }
-    } else if note.is_empty() {
-        label(
-            ui,
-            pos2(left, desc_y),
-            Align2::LEFT_CENTER,
-            "Requires Global hotkeys to be enabled.",
-            desc_font.clone(),
-            theme::description_on(card_surface()),
-            width,
-        );
     }
 }
 
 fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let open = animated_bool(ui.ctx(), Id::new("discord-open"), app.saved.discord, 0.16);
     section(ui, "Discord", |ui| {
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::DISCORD_LOGO,
             "Show on Discord",
             Some("Display your current song on Discord Rich Presence."),
             app.saved.discord,
+            true,
         ) {
             out.push(Action::ShowOnDiscord(!app.saved.discord));
         }
@@ -3804,33 +4017,46 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     });
 }
 
-fn notice_section(ui: &mut Ui, title: &str, symbol: &str, reason: &str) {
+fn notice_galley(ui: &Ui, reason: &str, width: f32) -> Arc<Galley> {
+    fit(
+        ui,
+        reason,
+        setting_title_font(),
+        theme::description_on(card_surface()),
+        width.max(1.0),
+        SETTING_DESC_ROWS,
+    )
+}
+
+fn notice_section(ui: &mut Ui, app: &App, title: &str, symbol: &str, reason: &str) {
+    let scale = setting_scale(app);
     let text_width = ui.available_width().min(SETTINGS_WIDTH) - 2.0 * CARD_PAD - 58.0;
-    let galley = fit(ui, reason, medium(13.5), theme::muted(), text_width, 8);
-    let row_height = SETTING_ROW.max(galley.size().y + 24.0);
+    let tint = theme::description_on(card_surface());
+    let galley = notice_galley(ui, reason, text_width);
+    let row_height = settings_line_height(scale, galley.size().y, 0.0, false);
     section(ui, title, |ui| {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
-        let at = pos2(row.left() + 22.0, row.center().y);
-        ui.painter().text(at, Align2::CENTER_CENTER, symbol, glyph(17.0), theme::muted());
-        let at = pos2(row.left() + 46.0, row.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, theme::muted());
+        let at = pos2(row.left() + SETTING_ICON_X, row.center().y);
+        ui.painter().text(at, Align2::CENTER_CENTER, symbol, glyph(17.0), tint);
+        let at = pos2(row.left() + SETTING_TEXT_X, row.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, tint);
     });
 }
 
 fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     if let Some(reason) = hotkeys::unavailable() {
-        notice_section(ui, "Global hotkeys", icon::KEYBOARD, reason);
+        notice_section(ui, app, "Global hotkeys", icon::KEYBOARD, reason);
         return;
     }
     let card = section(ui, "Global hotkeys", |ui| {
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::KEYBOARD,
             "Enable global hotkeys",
             Some("Control playback with keyboard shortcuts even when Materialfast is not focused."),
             app.saved.hotkeys,
+            true,
         ) {
             out.push(Action::GlobalHotkeys(!app.saved.hotkeys));
         }
@@ -3866,120 +4092,36 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
 fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     section(ui, "Window", |ui| {
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::APP_WINDOW,
             "Minimize to tray on close",
             Some("Keep Materialfast running in the system tray when you close the window."),
             app.saved.hide_on_close,
+            true,
         ) {
             out.push(Action::HideOnClose(!app.saved.hide_on_close));
         }
     });
 }
 
+#[cfg(test)]
 fn slider_row_height(ui: &Ui, scale: f32, width: f32, text: &str, description: Option<&str>) -> f32 {
-    let name_width = width - 100.0 - 46.0;
-    if let Some(description) = description {
-        let title_h = fit(ui, text, medium(13.5 * scale), theme::text(), name_width, 1).size().y;
-        let desc_h = fit(
-            ui,
-            description,
-            sans(12.0 * scale),
-            theme::description_on(card_surface()),
-            name_width,
-            4,
-        )
-        .size()
-        .y;
-        settings_line_height(scale, title_h, desc_h, true)
-    } else {
-        SETTING_ROW * scale
-    }
-}
-
-fn slider_row(
-    ui: &mut Ui,
-    app: &App,
-    width: f32,
-    symbol: &str,
-    text: &str,
-    value: f32,
-    enabled: bool,
-    description: Option<&str>,
-) -> Option<f32> {
-    let scale = app.saved.ui_scale.unwrap_or(1.0).clamp(1.0, 2.0);
-    slider_row_at(ui, scale, width, symbol, text, value, enabled, description)
-}
-
-fn slider_row_at(
-    ui: &mut Ui,
-    scale: f32,
-    width: f32,
-    symbol: &str,
-    text: &str,
-    value: f32,
-    enabled: bool,
-    description: Option<&str>,
-) -> Option<f32> {
-    let title_font = medium(13.5 * scale);
-    let desc_font = sans(12.0 * scale);
-    let name_width = width - 100.0 - 46.0;
-    let row_h = slider_row_height(ui, scale, width, text, description);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
-    let pad = SETTING_PAD_V * scale;
-    let title_y = rect.top() + pad;
-    let title_h = fit(ui, text, title_font.clone(), theme::text(), name_width, 1).size().y;
-    ui.painter().text(
-        pos2(rect.left() + 22.0, title_y + title_h / 2.0),
-        Align2::LEFT_CENTER,
-        symbol,
-        glyph(17.0 * scale),
-        theme::muted(),
-    );
-    let track_y = title_y + title_h / 2.0;
-    let track = Rect::from_center_size(pos2(rect.right() - 27.0 - SLIDER_WIDTH / 2.0, track_y), vec2(SLIDER_WIDTH, 4.0));
-    label(
+    setting_row_measure(
         ui,
-        pos2(rect.left() + 46.0, title_y),
-        Align2::LEFT_CENTER,
+        scale,
+        width,
         text,
-        title_font,
-        theme::text(),
-        name_width,
-    );
-    if let Some(description) = description {
-        let desc_y = title_y + title_h + pad * 0.5;
-        let desc_color = theme::description_on(card_surface());
-        let desc_galley = fit(ui, description, desc_font, desc_color, name_width, 4);
-        ui.painter().galley(pos2(rect.left() + 46.0, desc_y), desc_galley, desc_color);
-    }
-    let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
-    let reach = pos2(track.left() + track.width() * fraction, track_y);
-    ui.painter().rect_filled(track, 2.0, veil(0.16));
-    ui.painter()
-        .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme::accent());
-    ui.painter().circle_filled(reach, 7.0, theme::text());
-    let percent = format!("{}%", (value * 100.0).round());
-    label(
-        ui,
-        pos2(track.left() - 14.0, track_y),
-        Align2::RIGHT_CENTER,
-        &percent,
-        sans(12.5 * scale),
-        theme::muted(),
-        60.0 * scale,
-    );
-    if !enabled {
-        return None;
-    }
-    let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("slider", text)), Sense::click_and_drag());
-    describe(&grab, text);
-    let pointer = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked())?;
-    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
-    Some(egui::lerp(OVERLAY_OPACITY_MIN..=1.0, fraction))
+        description,
+        &SettingControl::Slider { value: 1.0, enabled: true },
+    )
+}
+
+fn slider_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, value: f32, enabled: bool, description: Option<&str>) -> Option<f32> {
+    let scale = setting_scale(app);
+    let row = setting_row(ui, scale, symbol, text, description, SettingControl::Slider { value, enabled });
+    row.slider
 }
 
 fn overlay_unavailable() -> Option<&'static str> {
@@ -3989,18 +4131,18 @@ fn overlay_unavailable() -> Option<&'static str> {
 
 fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     if let Some(reason) = overlay_unavailable() {
-        notice_section(ui, "Overlay", icon::PICTURE_IN_PICTURE, reason);
+        notice_section(ui, app, "Overlay", icon::PICTURE_IN_PICTURE, reason);
         return;
     }
     let card = section(ui, "Overlay", |ui| {
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::PICTURE_IN_PICTURE,
             "Enable overlay",
             Some("Show a small floating player on top of other windows."),
             app.saved.overlay,
+            true,
         ) {
             out.push(Action::OverlayEnabled(!app.saved.overlay));
         }
@@ -4009,7 +4151,6 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         if let Some(opacity) = slider_row(
             ui,
             app,
-            ui.available_width(),
             icon::CIRCLE_HALF,
             "Opacity",
             usable_opacity(app.saved.overlay_opacity),
@@ -4018,25 +4159,25 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ) {
             out.push(Action::OverlayOpacity(opacity));
         }
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::PLAY_CIRCLE,
             "Show playback controls",
             Some("Display play, previous, and next buttons on the overlay."),
             app.saved.overlay_controls,
+            true,
         ) {
             out.push(Action::OverlayControls(!app.saved.overlay_controls));
         }
-        if switch_row(
+        if toggle_row(
             ui,
             app,
-            ui.available_width(),
             icon::LIST_BULLETS,
             "Show next up",
             Some("Show the next song in the queue on the overlay."),
             app.saved.overlay_next_up,
+            true,
         ) {
             out.push(Action::OverlayNextUp(!app.saved.overlay_next_up));
         }
@@ -4060,93 +4201,35 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
 fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     section(ui, "Appearance", |ui| {
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
-        let hover = hover_of(ui, &response);
-        ui.painter()
-            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
-        let middle = rect.center().y;
-        ui.painter().text(
-            pos2(rect.left() + 22.0, middle),
-            Align2::CENTER_CENTER,
+        let row = setting_row(
+            ui,
+            setting_scale(app),
             icon::PENTAGON,
-            glyph(19.0),
-            theme::primary(),
-        );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle - 8.0),
-            Align2::LEFT_CENTER,
             "Cover shape",
-            medium(expressive::typography::BODY_LARGE),
-            theme::text(),
-            180.0,
+            Some("Escolhe o formato da capa do álbum."),
+            SettingControl::Value {
+                text: expressive::cover_name(app.saved.cover_shape),
+                enabled: true,
+            },
         );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle + 11.0),
-            Align2::LEFT_CENTER,
-            "Escolhe o formato da capa do álbum.",
-            sans(11.5),
-            theme::faint(),
-            220.0,
-        );
-        let preview = Rect::from_center_size(pos2(rect.right() - 158.0, middle), Vec2::splat(26.0));
+        let preview = Rect::from_center_size(pos2(row.rect.right() - 158.0, row.rect.center().y), Vec2::splat(26.0));
         ui.painter()
             .add(expressive::cover_shape(app.saved.cover_shape).shape(preview, theme::primary_container(), Stroke::NONE));
-        label(
-            ui,
-            pos2(rect.right() - 22.0, middle),
-            Align2::RIGHT_CENTER,
-            expressive::cover_name(app.saved.cover_shape),
-            medium(expressive::typography::BODY_MEDIUM),
-            theme::on_primary_container(),
-            120.0,
-        );
-        describe(&response, "Cover shape");
-        if response.clicked() {
+        if row.response.clicked() {
             out.push(Action::CycleCoverShape);
         }
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
-        let hover = hover_of(ui, &response);
-        ui.painter()
-            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
-        let middle = rect.center().y;
-        ui.painter().text(
-            pos2(rect.left() + 22.0, middle),
-            Align2::CENTER_CENTER,
+        let row = setting_row(
+            ui,
+            setting_scale(app),
             icon::EQUALIZER,
-            glyph(19.0),
-            theme::primary(),
-        );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle - 8.0),
-            Align2::LEFT_CENTER,
             "Visualizer position",
-            medium(expressive::typography::BODY_LARGE),
-            theme::text(),
-            220.0,
+            Some("Define onde o visualizador aparece: em cima ou embaixo da fila."),
+            SettingControl::Value {
+                text: spectrum_position_name(app.saved.spectrum_position),
+                enabled: true,
+            },
         );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle + 11.0),
-            Align2::LEFT_CENTER,
-            "Define onde o visualizador aparece: em cima ou embaixo da fila.",
-            sans(11.5),
-            theme::faint(),
-            rect.width() - 190.0,
-        );
-        label(
-            ui,
-            pos2(rect.right() - 22.0, middle),
-            Align2::RIGHT_CENTER,
-            spectrum_position_name(app.saved.spectrum_position),
-            medium(expressive::typography::BODY_MEDIUM),
-            theme::on_primary_container(),
-            120.0,
-        );
-        describe(&response, "Visualizer position");
-        if response.clicked() {
+        if row.response.clicked() {
             out.push(Action::SpectrumPosition(app.saved.spectrum_position.next()));
         }
         if toggle_row(
@@ -4226,98 +4309,39 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ) {
             out.push(Action::MiniLyrics(!app.saved.mini_lyrics));
         }
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
-        let hover = hover_of(ui, &response);
         let enabled = app.saved.mini_lyrics;
-        let fade = if enabled { 1.0 } else { 0.45 };
-        ui.painter()
-            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover * fade));
-        let middle = rect.center().y;
-        ui.painter().text(
-            pos2(rect.left() + 22.0, middle),
-            Align2::CENTER_CENTER,
-            icon::TEXT_AA,
-            glyph(19.0),
-            theme::primary().gamma_multiply(fade),
-        );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle - 8.0),
-            Align2::LEFT_CENTER,
-            "Minilyrics position",
-            medium(expressive::typography::BODY_LARGE),
-            theme::text().gamma_multiply(fade),
-            220.0,
-        );
         let description = if enabled {
             "Escolhe onde a miniletra aparece: no palco ou na fila."
         } else {
             "Depende de Minilyrics ligado."
         };
-        label(
+        let row = setting_row(
             ui,
-            pos2(rect.left() + 50.0, middle + 11.0),
-            Align2::LEFT_CENTER,
-            description,
-            sans(11.5),
-            theme::muted().gamma_multiply(fade),
-            rect.width() - 190.0,
+            setting_scale(app),
+            icon::TEXT_AA,
+            "Minilyrics position",
+            Some(description),
+            SettingControl::Value {
+                text: mini_lyrics_position_name(app.saved.mini_lyrics_position),
+                enabled,
+            },
         );
-        label(
-            ui,
-            pos2(rect.right() - 22.0, middle),
-            Align2::RIGHT_CENTER,
-            mini_lyrics_position_name(app.saved.mini_lyrics_position),
-            medium(expressive::typography::BODY_MEDIUM),
-            theme::on_primary_container().gamma_multiply(fade),
-            120.0,
-        );
-        describe(&response, "Minilyrics position");
-        if enabled && response.clicked() {
+        if enabled && row.response.clicked() {
             out.push(Action::MiniLyricsPosition(app.saved.mini_lyrics_position.next()));
         }
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), SETTING_ROW), Sense::click());
-        let hover = hover_of(ui, &response);
-        ui.painter()
-            .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
-        let middle = rect.center().y;
-        ui.painter().text(
-            pos2(rect.left() + 22.0, middle),
-            Align2::CENTER_CENTER,
-            icon::SCALES,
-            glyph(19.0),
-            theme::primary(),
-        );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle),
-            Align2::LEFT_CENTER,
-            "UI Scale",
-            medium(expressive::typography::BODY_LARGE),
-            theme::text(),
-            220.0,
-        );
         let label_txt = crate::scale::label(app.saved.ui_scale.unwrap_or(1.0));
-        label(
+        let row = setting_row(
             ui,
-            pos2(rect.right() - 22.0, middle),
-            Align2::RIGHT_CENTER,
-            &label_txt,
-            medium(expressive::typography::BODY_MEDIUM),
-            theme::on_primary_container(),
-            120.0,
+            setting_scale(app),
+            icon::SCALES,
+            "UI Scale",
+            Some("Additional zoom on top of system scaling."),
+            SettingControl::Value {
+                text: &label_txt,
+                enabled: true,
+            },
         );
-        label(
-            ui,
-            pos2(rect.left() + 50.0, middle + 12.0),
-            Align2::LEFT_CENTER,
-            "Additional zoom on top of system scaling.",
-            sans(12.0),
-            theme::muted(),
-            220.0,
-        );
-        describe(&response, "UI Scale");
-        if response.clicked() {
+        if row.response.clicked() {
             let fit = app.relative_fit();
             let options: Vec<f32> = crate::scale::RELATIVE.into_iter().filter(|s| *s <= fit + 0.01).collect();
             let current = app.saved.ui_scale.unwrap_or(1.0);
@@ -9191,7 +9215,7 @@ mod tests {
             ),
             ("Spectrum visualizer", None),
         ];
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             let (card, drawn, expected) = card_measurement(scale, 640.0, &rows, 0);
             assert_card_fits(card, &drawn, expected, &format!("appearance scale {scale}"));
         }
@@ -9206,7 +9230,7 @@ mod tests {
             ),
             ("Reset to defaults", None),
         ];
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             let (card, drawn, expected) = card_measurement(scale, 640.0, &rows, 0);
             assert_card_fits(card, &drawn, expected, &format!("settings scale {scale}"));
         }
@@ -9221,7 +9245,7 @@ mod tests {
         for (card, drawn, expected) in [wide, narrow] {
             assert_card_fits(card, &drawn, expected, "opacity description");
         }
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             let (card, drawn, expected) = card_measurement(scale, 260.0, &[("Opacity", Some(description))], 0);
             assert_card_fits(card, &drawn, expected, &format!("narrow opacity scale {scale}"));
         }
@@ -9241,7 +9265,7 @@ mod tests {
             ),
             ("Show next up", Some("Show the next song in the queue on the overlay.")),
         ];
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             for width in [640.0, 420.0] {
                 let (card, drawn, expected) = card_measurement(scale, width, &rows, 0);
                 assert_eq!(drawn.len(), 4);
@@ -9298,11 +9322,117 @@ mod tests {
             "Enable global hotkeys",
             Some("Control playback with keyboard shortcuts even when Materialfast is not focused."),
         )];
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             let (card, drawn, expected) = card_measurement(scale, 640.0, &rows, hotkeys::listed().len());
             assert_eq!(drawn.len(), 1 + hotkeys::listed().len());
             assert_card_fits(card, &drawn, expected, &format!("hotkeys scale {scale}"));
         }
+    }
+
+    #[test]
+    fn settings_rows_share_one_font_token_for_every_control() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let title_font = setting_title_font();
+                let description_font = setting_description_font();
+                assert_eq!(title_font, medium(SETTING_TITLE_SIZE));
+                assert_eq!(description_font, sans(SETTING_DESC_SIZE));
+                for control in [
+                    SettingControl::Toggle { on: false, enabled: true },
+                    SettingControl::Value {
+                        text: "Circle",
+                        enabled: true,
+                    },
+                    SettingControl::Slider { value: 1.0, enabled: true },
+                ] {
+                    let (title, description) = setting_row_galleys(ui, "Title", Some("Description"), 640.0, &control);
+                    assert_eq!(title.job.sections[0].format.font_id, title_font);
+                    assert_eq!(
+                        description.expect("description galley").job.sections[0].format.font_id,
+                        description_font
+                    );
+                }
+                let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
+                assert_eq!(title.job.sections[0].format.font_id, title_font);
+                assert_eq!(note.expect("note galley").job.sections[0].format.font_id, description_font);
+                let notice = notice_galley(ui, "Overlay is not available here", 560.0);
+                assert_eq!(notice.job.sections[0].format.font_id, title_font);
+            });
+        });
+    }
+
+    #[test]
+    fn settings_row_heights_cover_every_relative_scale() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let controls = [
+                    SettingControl::Toggle { on: true, enabled: true },
+                    SettingControl::Value {
+                        text: "Circle",
+                        enabled: true,
+                    },
+                    SettingControl::Slider { value: 0.8, enabled: true },
+                ];
+                for scale in crate::scale::RELATIVE {
+                    for control in &controls {
+                        let height = setting_row_measure(
+                            ui,
+                            scale,
+                            640.0,
+                            "UI Scale",
+                            Some("Additional zoom on top of system scaling."),
+                            control,
+                        );
+                        assert!(height >= SETTING_ROW_MIN * scale - 0.01, "row collapsed at {scale}: {height:.1}");
+                    }
+                    let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
+                    let hotkey = settings_line_height(scale, title.size().y, note.expect("note galley").size().y, true);
+                    let notice = notice_galley(ui, "Overlay is not available here", 560.0);
+                    let notice_height = settings_line_height(scale, notice.size().y, 0.0, false);
+                    for height in [hotkey, notice_height] {
+                        assert!(height >= SETTING_ROW_MIN * scale - 0.01, "row collapsed at {scale}: {height:.1}");
+                    }
+                    assert_eq!(crate::scale::label(scale), format!("{}%", (scale * 100.0).round()));
+                }
+            });
+        });
+    }
+
+    #[test]
+    fn ui_scale_description_wraps_without_ellipsis_at_every_scale() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for scale in crate::scale::RELATIVE {
+                    let scale_label = crate::scale::label(scale);
+                    for width in [640.0_f32, 420.0, 260.0] {
+                        let control = SettingControl::Value {
+                            text: &scale_label,
+                            enabled: true,
+                        };
+                        let (title, description) = setting_row_galleys(
+                            ui,
+                            "UI Scale",
+                            Some("Additional zoom on top of system scaling."),
+                            width.min(SETTINGS_WIDTH),
+                            &control,
+                        );
+                        let description = description.expect("description galley");
+                        assert!(!description.elided, "UI Scale description truncated at {width}px");
+                        let height = settings_line_height(scale, title.size().y, description.size().y, true);
+                        assert!(
+                            height + 0.01 >= title.size().y + description.size().y + 2.0 * SETTING_PAD_V * scale,
+                            "UI Scale row shorter than its text at {scale}, {width}px"
+                        );
+                    }
+                }
+            });
+        });
     }
 
     #[test]
@@ -9388,7 +9518,7 @@ mod tests {
 
     #[test]
     fn settings_line_height_never_below_title_plus_description_plus_padding() {
-        for scale in [1.0, 1.25, 1.5, 2.0] {
+        for scale in crate::scale::RELATIVE {
             let pad = SETTING_PAD_V * scale;
             let title_h = 18.0;
             let desc_h = 14.0;
