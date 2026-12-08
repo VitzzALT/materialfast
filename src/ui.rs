@@ -240,40 +240,45 @@ fn setting_row_measure(ui: &Ui, scale: f32, width: f32, title: &str, description
     )
 }
 
-fn setting_text_block(
-    ui: &Ui,
-    rect: Rect,
-    symbol: &str,
+struct SettingText<'a> {
+    symbol: &'a str,
     title: Arc<Galley>,
     description: Option<Arc<Galley>>,
     enabled: bool,
     icon_tone: Color32,
-    desc_tint: Color32,
-) -> (f32, f32) {
+    description_tint: Color32,
+}
+
+fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) {
     let surface = card_surface();
-    let title_color = if enabled {
+    let title_color = if text.enabled {
         theme::text()
     } else {
         theme::disabled_title_on(surface)
     };
-    let icon_tone = if enabled { icon_tone } else { icon_tone.gamma_multiply(0.45) };
+    let icon_tone = if text.enabled {
+        text.icon_tone
+    } else {
+        text.icon_tone.gamma_multiply(0.45)
+    };
     ui.painter().text(
         pos2(rect.left() + SETTING_ICON_X, rect.center().y),
         Align2::CENTER_CENTER,
-        symbol,
+        text.symbol,
         glyph(17.0),
         icon_tone,
     );
-    let title_h = title.size().y;
-    let top = if let Some(description) = &description {
+    let title_h = text.title.size().y;
+    let top = if let Some(description) = &text.description {
         rect.center().y - (title_h + 2.0 + description.size().y) / 2.0
     } else {
         rect.center().y - title_h / 2.0
     };
     let left = rect.left() + SETTING_TEXT_X;
-    ui.painter().galley(pos2(left, top), title, title_color);
-    if let Some(description) = description {
-        ui.painter().galley(pos2(left, top + title_h + 2.0), description, desc_tint);
+    ui.painter().galley(pos2(left, top), text.title, title_color);
+    if let Some(description) = text.description {
+        ui.painter()
+            .galley(pos2(left, top + title_h + 2.0), description, text.description_tint);
     }
     (top, title_h)
 }
@@ -302,12 +307,14 @@ fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: 
     let (title_top, title_h) = setting_text_block(
         ui,
         rect,
-        symbol,
-        title_galley,
-        desc_galley,
-        enabled,
-        icon_tone,
-        theme::description_on(card_surface()),
+        SettingText {
+            symbol,
+            title: title_galley,
+            description: desc_galley,
+            enabled,
+            icon_tone,
+            description_tint: theme::description_on(card_surface()),
+        },
     );
     let mut toggled = false;
     let mut slider = None;
@@ -1986,6 +1993,32 @@ fn menu_row(ui: &mut Ui, symbol: &str, font: FontId, tint: Color32, text: &str) 
     wide_row(ui, vec2(MENU_WIDTH, 38.0), symbol, font, tint, text, None)
 }
 
+fn wide_row_text_width(width: f32) -> f32 {
+    (width - 58.0).max(1.0)
+}
+
+fn wide_row_galleys(ui: &Ui, text: &str, description: Option<&str>, width: f32) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    let surface = card_surface();
+    let title_color = if ui.is_enabled() {
+        theme::text()
+    } else {
+        theme::disabled_title_on(surface)
+    };
+    let text_width = wide_row_text_width(width);
+    let title = fit(ui, text, setting_title_font(), title_color, text_width, 1);
+    let description = description.map(|description| {
+        fit(
+            ui,
+            description,
+            setting_description_font(),
+            theme::description_on(surface),
+            text_width,
+            4,
+        )
+    });
+    (title, description)
+}
+
 fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, text: &str, description: Option<&str>) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let hover = hover_of(ui, &response);
@@ -1996,34 +2029,34 @@ fn wide_row(ui: &mut Ui, size: Vec2, symbol: &str, font: FontId, tint: Color32, 
     } else {
         tint.lerp_to_gamma(theme::text(), hover)
     };
-    ui.painter()
-        .text(pos2(rect.left() + 22.0, rect.center().y), Align2::CENTER_CENTER, symbol, font, tone);
-    let width = rect.width() - 58.0;
-    let surface = card_surface();
+    ui.painter().text(
+        pos2(rect.left() + SETTING_ICON_X, rect.center().y),
+        Align2::CENTER_CENTER,
+        symbol,
+        font,
+        tone,
+    );
+    let (title, description) = wide_row_galleys(ui, text, description, rect.width());
     let title_color = if ui.is_enabled() {
         theme::text()
     } else {
-        theme::disabled_title_on(surface)
+        theme::disabled_title_on(card_surface())
     };
     if let Some(description) = description {
-        let title = fit(ui, text, medium(13.5), title_color, width, 1);
-        let desc_color = theme::description_on(surface);
-        let desc = fit(ui, description, sans(11.5), desc_color, width, 4);
         let gap = 2.0;
-        let total = title.size().y + gap + desc.size().y;
+        let total = title.size().y + gap + description.size().y;
         let top = rect.center().y - total / 2.0;
-        ui.painter().galley(pos2(rect.left() + 46.0, top), title, title_color);
-        ui.painter()
-            .galley(pos2(rect.left() + 46.0, top + total - desc.size().y), desc, desc_color);
+        ui.painter().galley(pos2(rect.left() + SETTING_TEXT_X, top), title, title_color);
+        ui.painter().galley(
+            pos2(rect.left() + SETTING_TEXT_X, top + total - description.size().y),
+            description,
+            theme::description_on(card_surface()),
+        );
     } else {
-        label(
-            ui,
-            pos2(rect.left() + 46.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            text,
-            medium(13.5),
+        ui.painter().galley(
+            pos2(rect.left() + SETTING_TEXT_X, rect.center().y - title.size().y / 2.0),
+            title,
             title_color,
-            width,
         );
     }
     describe(&response, text);
@@ -3933,7 +3966,18 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
     } else {
         note_tone.gamma_multiply(shown)
     };
-    let (_, _) = setting_text_block(ui, rect, symbol, title_galley, visible_note, true, icon_tone, desc_tint);
+    let (_, _) = setting_text_block(
+        ui,
+        rect,
+        SettingText {
+            symbol,
+            title: title_galley,
+            description: visible_note,
+            enabled: true,
+            icon_tone,
+            description_tint: desc_tint,
+        },
+    );
     if enabled {
         describe(&response, command.name());
         if response.clicked() {
@@ -4005,7 +4049,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             .id(Id::new("discord-name"))
             .frame(false)
             .margin(Margin::ZERO)
-            .font(medium(13.5))
+            .font(setting_title_font())
             .text_color(theme::text())
             .vertical_align(Align::Center)
             .hint_text(RichText::new("Your own text").color(theme::faint()));
@@ -9357,6 +9401,12 @@ mod tests {
                 let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
                 assert_eq!(title.job.sections[0].format.font_id, title_font);
                 assert_eq!(note.expect("note galley").job.sections[0].format.font_id, description_font);
+                let (title, description) = wide_row_galleys(ui, "Listening to the song", Some("Description"), 640.0);
+                assert_eq!(title.job.sections[0].format.font_id, title_font);
+                assert_eq!(
+                    description.expect("description galley").job.sections[0].format.font_id,
+                    description_font
+                );
                 let notice = notice_galley(ui, "Overlay is not available here", 560.0);
                 assert_eq!(notice.job.sections[0].format.font_id, title_font);
             });
@@ -9375,7 +9425,6 @@ mod tests {
                         text: "Circle",
                         enabled: true,
                     },
-                    SettingControl::Slider { value: 0.8, enabled: true },
                 ];
                 for scale in crate::scale::RELATIVE {
                     for control in &controls {
@@ -9389,6 +9438,8 @@ mod tests {
                         );
                         assert!(height >= SETTING_ROW_MIN * scale - 0.01, "row collapsed at {scale}: {height:.1}");
                     }
+                    let slider = slider_row_height(ui, scale, 640.0, "Opacity", Some("Adjust the transparency of the floating player."));
+                    assert!(slider >= SETTING_ROW_MIN * scale - 0.01, "row collapsed at {scale}: {slider:.1}");
                     let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
                     let hotkey = settings_line_height(scale, title.size().y, note.expect("note galley").size().y, true);
                     let notice = notice_galley(ui, "Overlay is not available here", 560.0);
