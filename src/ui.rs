@@ -139,10 +139,50 @@ const SETTING_ICON_SIZE: f32 = 17.0;
 const BLOCKED_CONTROL_DIM: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Prerequisite {
+    Overlay,
+    VinylRecord,
+    MiniLyrics,
+    GlobalHotkeys,
+}
+
+impl Prerequisite {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Overlay => "Requires Overlay to be enabled.",
+            Self::VinylRecord => "Requires Vinyl record to be enabled.",
+            Self::MiniLyrics => "Requires Minilyrics to be enabled.",
+            Self::GlobalHotkeys => "Requires Global hotkeys to be enabled.",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BlockCause {
+    Preference(Prerequisite),
+    Unavailable,
+}
+
+impl BlockCause {
+    // Single policy point: a preference can be edited while its prerequisite is off;
+    // a feature that the system does not provide cannot be edited at all.
+    fn editable(self) -> bool {
+        matches!(self, Self::Preference(_))
+    }
+
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Preference(prerequisite) => Some(prerequisite.reason()),
+            Self::Unavailable => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum RowState {
     Active,
     Off,
-    Blocked,
+    Blocked(BlockCause),
 }
 
 impl RowState {
@@ -150,16 +190,45 @@ impl RowState {
         if on { Self::Active } else { Self::Off }
     }
 
-    fn dependent(prerequisite: bool, on: bool) -> Self {
-        if prerequisite { Self::toggle(on) } else { Self::Blocked }
+    fn dependent(prerequisite: Prerequisite, enabled: bool, on: bool) -> Self {
+        if enabled {
+            Self::toggle(on)
+        } else {
+            Self::Blocked(BlockCause::Preference(prerequisite))
+        }
     }
 
-    fn value(available: bool) -> Self {
-        if available { Self::Active } else { Self::Blocked }
+    fn value(prerequisite: Prerequisite, available: bool) -> Self {
+        if available {
+            Self::Active
+        } else {
+            Self::Blocked(BlockCause::Preference(prerequisite))
+        }
+    }
+
+    fn unavailable() -> Self {
+        Self::Blocked(BlockCause::Unavailable)
     }
 
     fn interactive(self) -> bool {
-        self != Self::Blocked
+        !matches!(self, Self::Blocked(cause) if !cause.editable())
+    }
+
+    fn blocked(self) -> bool {
+        matches!(self, Self::Blocked(_))
+    }
+
+    fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Blocked(cause) => cause.reason(),
+            Self::Active | Self::Off => None,
+        }
+    }
+
+    // The row helper owns the reason text: a blocked row replaces its normal
+    // description with the prerequisite's reason, in the same wrapped slot.
+    fn description(self, fallback: Option<&str>) -> Option<&str> {
+        self.reason().or(fallback)
     }
 
     fn icon_on(self, surface: Color32, emphasis: f32) -> Color32 {
@@ -173,20 +242,20 @@ impl RowState {
                     accent
                 }
             }
-            Self::Off | Self::Blocked => theme::dimmed_on(surface),
+            Self::Off | Self::Blocked(_) => theme::dimmed_on(surface),
         }
     }
 
     fn title_on(self, surface: Color32) -> Color32 {
         match self {
             Self::Active | Self::Off => theme::text(),
-            Self::Blocked => theme::dimmed_on(surface),
+            Self::Blocked(_) => theme::dimmed_on(surface),
         }
     }
 }
 
 fn blocked_dim(state: RowState) -> f32 {
-    if state == RowState::Blocked { BLOCKED_CONTROL_DIM } else { 1.0 }
+    if state.blocked() { BLOCKED_CONTROL_DIM } else { 1.0 }
 }
 
 // Pure: line height for a settings row given real text galley heights and ui_scale.
@@ -271,7 +340,9 @@ fn setting_galleys(
     let title_color = state.title_on(surface);
     let desc_color = theme::description_on(surface);
     let title = fit(ui, title, setting_title_font(), title_color, text_width, 1);
-    let description = description.map(|text| fit(ui, text, setting_description_font(), desc_color, text_width, SETTING_DESC_ROWS));
+    let description = state
+        .description(description)
+        .map(|text| fit(ui, text, setting_description_font(), desc_color, text_width, SETTING_DESC_ROWS));
     (title, description)
 }
 
@@ -3961,12 +4032,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, state: RowState, out: &m
         (false, true) => "In use by another app",
         (false, false) => "",
     };
-    let fallback = if note.is_empty() && !interactive {
-        "Requires Global hotkeys to be enabled."
-    } else {
-        note
-    };
-    let measured = if fallback.is_empty() { "X" } else { fallback };
+    let measured = if note.is_empty() { "X" } else { note };
     let (title_galley, note_galley) = hotkey_row_galleys(ui, command.name(), measured, ui.available_width(), state);
     let row_h = settings_line_height(
         scale,
@@ -3986,7 +4052,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, state: RowState, out: &m
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
     };
-    let blocked = state == RowState::Blocked;
+    let blocked = state.blocked();
     let surface = card_surface();
     let control_tone = |tone: Color32| if blocked { theme::dimmed_on(surface) } else { tone };
     let edge = pos2(rect.right() - 14.0, rect.center().y);
@@ -4023,17 +4089,18 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, state: RowState, out: &m
         .left(),
     };
     let shown = animated_bool(ui.ctx(), response.id.with("note"), !note.is_empty(), HOVER_TIME);
+    let reason = state.reason();
     let note_tone = if taken && !recording && !blocked {
         theme::accent()
     } else {
         theme::description_on(surface)
     };
-    let visible_note = if fallback.is_empty() || (shown <= 0.0 && !note.is_empty()) {
-        None
-    } else {
+    let visible_note = if reason.is_some() || (!note.is_empty() && shown > 0.0) {
         note_galley
+    } else {
+        None
     };
-    let desc_tint = if note.is_empty() {
+    let desc_tint = if reason.is_some() || note.is_empty() {
         note_tone
     } else {
         note_tone.gamma_multiply(shown)
@@ -4161,7 +4228,7 @@ fn notice_section(ui: &mut Ui, app: &App, title: &str, symbol: &str, reason: &st
     let text_width = ui.available_width().min(SETTINGS_WIDTH) - 2.0 * CARD_PAD - 58.0;
     let surface = card_surface();
     let tint = theme::description_on(surface);
-    let icon_tone = setting_icon_color(surface, RowState::Blocked, 0.0);
+    let icon_tone = setting_icon_color(surface, RowState::unavailable(), 0.0);
     let galley = notice_galley(ui, reason, text_width);
     let row_height = settings_line_height(scale, galley.size().y, 0.0, false);
     section(ui, title, |ui| {
@@ -4191,7 +4258,13 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             out.push(Action::GlobalHotkeys(!app.saved.hotkeys));
         }
         for command in hotkeys::listed() {
-            hotkey_row(ui, app, command, RowState::value(app.saved.hotkeys), out);
+            hotkey_row(
+                ui,
+                app,
+                command,
+                RowState::value(Prerequisite::GlobalHotkeys, app.saved.hotkeys),
+                out,
+            );
         }
     });
     let reset_at = pos2(card.right() - 10.0, card.top() - 15.0);
@@ -4283,8 +4356,8 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             icon::CIRCLE_HALF,
             "Opacity",
             usable_opacity(app.saved.overlay_opacity),
-            RowState::value(app.saved.overlay),
-            Some("Adjust the transparency of the floating player. Requires Floating player to be enabled."),
+            RowState::value(Prerequisite::Overlay, app.saved.overlay),
+            Some("Adjust the transparency of the floating player."),
         ) {
             out.push(Action::OverlayOpacity(opacity));
         }
@@ -4295,7 +4368,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Show playback controls",
             Some("Display play, previous, and next buttons on the overlay."),
             app.saved.overlay_controls,
-            RowState::dependent(app.saved.overlay, app.saved.overlay_controls),
+            RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_controls),
         ) {
             out.push(Action::OverlayControls(!app.saved.overlay_controls));
         }
@@ -4306,7 +4379,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Show next up",
             Some("Show the next song in the queue on the overlay."),
             app.saved.overlay_next_up,
-            RowState::dependent(app.saved.overlay, app.saved.overlay_next_up),
+            RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_next_up),
         ) {
             out.push(Action::OverlayNextUp(!app.saved.overlay_next_up));
         }
@@ -4330,7 +4403,6 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
 fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     section(ui, "Appearance", |ui| {
-        let overlay_ready = app.saved.overlay && overlay_unavailable().is_none();
         let row = setting_row(
             ui,
             setting_scale(app),
@@ -4400,9 +4472,9 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             app,
             icon::ARROWS_CLOCKWISE,
             "Vinyl rotation",
-            Some("Gira o disco enquanto a música toca. Depende de Vinyl record ligado."),
+            Some("Gira o disco enquanto a música toca."),
             app.saved.vinyl_rotation,
-            RowState::dependent(app.saved.vinyl_visible, app.saved.vinyl_rotation),
+            RowState::dependent(Prerequisite::VinylRecord, app.saved.vinyl_visible, app.saved.vinyl_rotation),
         ) {
             out.push(Action::VinylRotation(!app.saved.vinyl_rotation));
         }
@@ -4424,7 +4496,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Cover in floating player",
             Some("Mostra a capa no player flutuante."),
             app.saved.overlay_cover,
-            RowState::dependent(overlay_ready, app.saved.overlay_cover),
+            RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_cover),
         ) {
             out.push(Action::OverlayCover(!app.saved.overlay_cover));
         }
@@ -4439,24 +4511,18 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ) {
             out.push(Action::MiniLyrics(!app.saved.mini_lyrics));
         }
-        let enabled = app.saved.mini_lyrics;
-        let description = if enabled {
-            "Escolhe onde a miniletra aparece: no palco ou na fila."
-        } else {
-            "Depende de Minilyrics ligado."
-        };
         let row = setting_row(
             ui,
             setting_scale(app),
             icon::TEXT_AA,
             "Minilyrics position",
-            Some(description),
+            Some("Escolhe onde a miniletra aparece: no palco ou na fila."),
             SettingControl::Value {
                 text: mini_lyrics_position_name(app.saved.mini_lyrics_position),
-                state: RowState::value(enabled),
+                state: RowState::value(Prerequisite::MiniLyrics, app.saved.mini_lyrics),
             },
         );
-        if enabled && row.response.clicked() {
+        if row.response.clicked() {
             out.push(Action::MiniLyricsPosition(app.saved.mini_lyrics_position.next()));
         }
         let label_txt = crate::scale::label(app.saved.ui_scale.unwrap_or(1.0));
@@ -9522,12 +9588,12 @@ mod tests {
                     assert!(theme::contrast(shown, surface) >= theme::ICON_CONTRAST);
                 }
                 assert_eq!(setting_icon_color(surface, RowState::Active, 0.0), accent);
-                for state in [RowState::Off, RowState::Blocked] {
+                for state in [RowState::Off, RowState::unavailable()] {
                     let dimmed = setting_icon_color(surface, state, 1.0);
                     assert_eq!(dimmed, theme::dimmed_on(surface));
                     assert!(theme::contrast(dimmed, surface) >= theme::DIMMED_CONTRAST);
                 }
-                let blocked = RowState::Blocked.title_on(surface);
+                let blocked = RowState::unavailable().title_on(surface);
                 assert!(theme::contrast(blocked, surface) >= theme::DIMMED_CONTRAST);
                 assert!(theme::contrast(blocked, surface) < theme::ICON_CONTRAST);
                 assert_eq!(RowState::Off.title_on(surface), theme::text());
@@ -9538,29 +9604,106 @@ mod tests {
     }
 
     #[test]
-    fn overlay_off_blocks_opacity_controls_and_next_up_until_it_returns() {
-        assert_eq!(RowState::value(false), RowState::Blocked);
-        assert_eq!(RowState::value(true), RowState::Active);
+    fn preference_blocks_stay_editable_and_keep_their_value() {
+        let mut saved = crate::app::Saved::default();
+        assert!(!saved.overlay);
+        assert!(saved.overlay_controls);
+        assert!(saved.overlay_cover);
+        for enabled in [true, false] {
+            for on in [false, true] {
+                let state = RowState::dependent(Prerequisite::Overlay, enabled, on);
+                if enabled {
+                    assert_eq!(state, RowState::toggle(on));
+                    assert!(state.interactive());
+                } else {
+                    let expected = RowState::Blocked(BlockCause::Preference(Prerequisite::Overlay));
+                    assert_eq!(state, expected);
+                    assert!(state.interactive(), "a preference block must remain editable");
+                }
+            }
+        }
+        assert!(RowState::value(Prerequisite::Overlay, saved.overlay).interactive());
+        // Editing a blocked preference changes only its stored value; the
+        // prerequisite itself is untouched and the value survives re-enabling.
+        saved.overlay_controls = false;
+        saved.overlay_cover = false;
+        saved.overlay = true;
+        assert_eq!(
+            RowState::dependent(Prerequisite::Overlay, saved.overlay, saved.overlay_controls),
+            RowState::Off
+        );
+        assert_eq!(
+            RowState::dependent(Prerequisite::Overlay, saved.overlay, saved.overlay_cover),
+            RowState::Off
+        );
+        assert!(!saved.overlay_controls);
+        assert!(!saved.overlay_cover);
+    }
+
+    #[test]
+    fn real_blocks_are_not_editable() {
+        assert_eq!(RowState::unavailable(), RowState::Blocked(BlockCause::Unavailable));
+        assert!(!RowState::unavailable().interactive());
+        assert!(RowState::Blocked(BlockCause::Preference(Prerequisite::Overlay)).interactive());
+    }
+
+    #[test]
+    fn every_blocked_row_shows_its_reason_in_the_description_slot() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let surface = card_surface();
+                assert!(theme::contrast(theme::description_on(surface), surface) >= 4.5);
+                for prerequisite in [
+                    Prerequisite::Overlay,
+                    Prerequisite::VinylRecord,
+                    Prerequisite::MiniLyrics,
+                    Prerequisite::GlobalHotkeys,
+                ] {
+                    let state = RowState::dependent(prerequisite, false, true);
+                    assert_eq!(state.reason(), Some(prerequisite.reason()));
+                    assert_eq!(state.description(Some("Normal description")), Some(prerequisite.reason()));
+                    let (_, description) = setting_row_galleys(
+                        ui,
+                        "Title",
+                        Some("Normal description"),
+                        640.0,
+                        &SettingControl::Toggle { on: true, state },
+                    );
+                    assert_eq!(
+                        description.expect("reason galley").text(),
+                        prerequisite.reason(),
+                        "a blocked row must show the helper reason in the description slot"
+                    );
+                }
+                assert_eq!(RowState::Active.description(Some("Normal description")), Some("Normal description"));
+                assert_eq!(RowState::Off.description(None), None);
+            });
+        });
+    }
+
+    #[test]
+    fn overlay_off_dims_but_keeps_all_four_dependent_rows_editable_until_it_returns() {
         for overlay in [false, true] {
             for on in [false, true] {
-                let opacity = RowState::value(overlay);
-                let controls = RowState::dependent(overlay, on);
-                let next_up = RowState::dependent(overlay, on);
+                let opacity = RowState::value(Prerequisite::Overlay, overlay);
+                let controls = RowState::dependent(Prerequisite::Overlay, overlay, on);
+                let next_up = RowState::dependent(Prerequisite::Overlay, overlay, on);
+                let cover = RowState::dependent(Prerequisite::Overlay, overlay, on);
                 if overlay {
                     assert_eq!(opacity, RowState::Active);
                     assert_eq!(controls, RowState::toggle(on));
                     assert_eq!(next_up, RowState::toggle(on));
+                    assert_eq!(cover, RowState::toggle(on));
                 } else {
-                    assert_eq!(opacity, RowState::Blocked);
-                    assert_eq!(controls, RowState::Blocked);
-                    assert_eq!(next_up, RowState::Blocked);
+                    for state in [opacity, controls, next_up, cover] {
+                        assert_eq!(state, RowState::Blocked(BlockCause::Preference(Prerequisite::Overlay)));
+                        assert!(state.interactive(), "overlay-off rows must stay editable");
+                    }
                 }
             }
         }
-        assert_eq!(RowState::dependent(false, true), RowState::Blocked);
-        assert_eq!(RowState::dependent(true, true), RowState::Active);
-        assert_eq!(RowState::dependent(true, false), RowState::Off);
-        assert_eq!(RowState::dependent(false, false), RowState::Blocked);
     }
 
     #[test]
@@ -9595,6 +9738,16 @@ mod tests {
             !call_sites.contains("SettingIcon"),
             "Settings rows must not carry an icon color override"
         );
+        assert!(
+            !call_sites.contains("RowState::Blocked"),
+            "Settings rows must ask the helper for a blocked state, not build one"
+        );
+        for reason in ["Requires ", "Depende de "] {
+            assert!(
+                !after.contains(reason),
+                "Blocked reasons must come from the row helper, not a Settings call site: {reason}"
+            );
+        }
         for helper in ["fn toggle_row(", "fn slider_row(", "fn setting_row(", "fn hotkey_row("] {
             assert!(rows.contains(helper), "Settings row helper missing: {helper}");
         }
