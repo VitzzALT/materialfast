@@ -1507,7 +1507,7 @@ mod tests {
                                     "{base_name}/{tint_name}/{surface_name}/{state}: icon {icon_ratio:.2} < {DIMMED_CONTRAST}"
                                 );
                                 assert!(
-                                    title_ratio >= DIMMED_CONTRAST && title_ratio < ICON_CONTRAST,
+                                    (DIMMED_CONTRAST..ICON_CONTRAST).contains(&title_ratio),
                                     "{base_name}/{tint_name}/{surface_name}/{state}: title {title_ratio:.2} outside {DIMMED_CONTRAST}..{ICON_CONTRAST}"
                                 );
                             }
