@@ -130,6 +130,60 @@ fn ensure_contrast(color: Color32, text: Color32, surface: Color32, target: f32)
     }
 }
 
+pub const ICON_CONTRAST: f32 = 3.0;
+const ICON_CHROMA_EPSILON: f64 = 0.002;
+
+/// Returns the accent-derived icon color with contrast >= 3:1 over `surface`.
+pub fn icon_accent(surface: Color32) -> Color32 {
+    icon_accent_in(get(), surface)
+}
+
+fn icon_accent_in(palette: Palette, surface: Color32) -> Color32 {
+    let accent = palette.accent;
+    if contrast(accent, surface) >= ICON_CONTRAST {
+        return accent;
+    }
+    let (lightness, chroma, hue) = rgb_to_oklch((accent.r(), accent.g(), accent.b()));
+    let chroma = if chroma < ICON_CHROMA_EPSILON { 0.0 } else { chroma };
+    let mut best = ensure_contrast(accent, palette.text, surface, ICON_CONTRAST);
+    let mut best_delta = f32::INFINITY;
+    for target in [1.0_f64, 0.0_f64] {
+        if contrast(oklch_color(target, chroma, hue), surface) < ICON_CONTRAST {
+            continue;
+        }
+        let (mut low, mut high) = if target > lightness {
+            (lightness, target)
+        } else {
+            (target, lightness)
+        };
+        for _ in 0..24 {
+            let middle = (low + high) / 2.0;
+            if contrast(oklch_color(middle, chroma, hue), surface) >= ICON_CONTRAST {
+                if target > lightness {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            } else if target > lightness {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let candidate_lightness = if target > lightness { high } else { low };
+        let candidate = oklch_color(candidate_lightness, chroma, hue);
+        if contrast(candidate, surface) < ICON_CONTRAST {
+            continue;
+        }
+        let delta = (candidate_lightness - lightness).abs() as f32;
+        if delta < best_delta {
+            best_delta = delta;
+            best = candidate;
+        }
+    }
+    best
+}
+
 const FALLBACK_ACCENT: (u8, u8, u8) = (0x67, 0x50, 0xA4);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1262,5 +1316,100 @@ mod tests {
                 assert!(after_disabled >= 3.0);
             }
         }
+    }
+
+    fn icon_palettes(accent: Color32) -> [(&'static str, Palette); 2] {
+        let light = parsed_palette(
+            "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
+        );
+        [
+            (
+                "dark",
+                Palette {
+                    accent,
+                    ..Palette::ORIGINAL
+                },
+            ),
+            ("light", Palette { accent, ..light }),
+        ]
+    }
+
+    fn icon_tints() -> [(&'static str, Color32); 12] {
+        [
+            ("gray", rgb(0x808080)),
+            ("black", rgb(0x000000)),
+            ("near-black", rgb(0x050505)),
+            ("white", rgb(0xFFFFFF)),
+            ("near-white", rgb(0xFAFAFA)),
+            ("red", rgb(0xFF0000)),
+            ("orange", rgb(0xFF7A00)),
+            ("blue", rgb(0x0080FF)),
+            ("green", rgb(0x00C853)),
+            ("yellow", rgb(0xFFFF00)),
+            ("desaturated", rgb(0x8A8F8A)),
+            ("neutral-warm", rgb(0xA08C80)),
+        ]
+    }
+
+    #[test]
+    fn icon_accent_has_min_3_contrast_on_every_surface_and_palette() {
+        for (tint_name, tint) in icon_tints() {
+            for (palette_name, palette) in icon_palettes(tint) {
+                for (surface_name, surface) in surfaces(palette) {
+                    let icon = icon_accent_in(palette, surface);
+                    let ratio = contrast(icon, surface);
+                    assert!(
+                        ratio >= ICON_CONTRAST,
+                        "{tint_name}/{palette_name}/{surface_name}: contrast {ratio:.2} < {ICON_CONTRAST}: icon={:02X}{:02X}{:02X} surface={:02X}{:02X}{:02X}",
+                        icon.r(),
+                        icon.g(),
+                        icon.b(),
+                        surface.r(),
+                        surface.g(),
+                        surface.b()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icon_accent_preserves_hue_and_keeps_grays_neutral() {
+        for (tint_name, tint) in icon_tints() {
+            let (_, tint_chroma, tint_hue) = rgb_to_oklch((tint.r(), tint.g(), tint.b()));
+            for (palette_name, palette) in icon_palettes(tint) {
+                for (surface_name, surface) in surfaces(palette) {
+                    let icon = icon_accent_in(palette, surface);
+                    let (_, icon_chroma, icon_hue) = rgb_to_oklch((icon.r(), icon.g(), icon.b()));
+                    assert!(icon_chroma.is_finite() && icon_hue.is_finite());
+                    if tint_chroma >= 0.02 {
+                        let delta = ((icon_hue - tint_hue + 540.0) % 360.0) - 180.0;
+                        assert!(
+                            delta.abs() <= 6.0,
+                            "{tint_name}/{palette_name}/{surface_name}: hue moved {delta:.2} degrees"
+                        );
+                    } else {
+                        assert!(
+                            icon_chroma <= 0.02,
+                            "{tint_name}/{palette_name}/{surface_name}: gray gained chroma {icon_chroma:.4}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn icon_accent_follows_the_active_palette_and_its_transition() {
+        let base = Palette::ORIGINAL;
+        let cover = for_cover(base, rgb(0x00A0FF));
+        let surface = base.base;
+        let wallpaper_icon = icon_accent_in(base, surface);
+        let cover_icon = icon_accent_in(cover, surface);
+        let middle_icon = icon_accent_in(base.mix(cover, 0.5), surface);
+        assert_ne!(wallpaper_icon, cover_icon);
+        assert_ne!(middle_icon, wallpaper_icon);
+        assert_ne!(middle_icon, cover_icon);
+        assert_eq!(icon_accent_in(base, surface), wallpaper_icon);
     }
 }

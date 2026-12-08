@@ -135,6 +135,7 @@ const SETTING_DESC_SIZE: f32 = 11.5;
 const SETTING_DESC_ROWS: usize = 16;
 const SETTING_TEXT_X: f32 = 46.0;
 const SETTING_ICON_X: f32 = 22.0;
+const SETTING_ICON_SIZE: f32 = 17.0;
 
 // Pure: line height for a settings row given real text galley heights and ui_scale.
 // No pixel offsets; height derives from title + description + padding, scaled.
@@ -240,13 +241,41 @@ fn setting_row_measure(ui: &Ui, scale: f32, width: f32, title: &str, description
     )
 }
 
+#[derive(Clone, Copy)]
+enum SettingIcon {
+    Accent,
+    Exception(Color32),
+}
+
 struct SettingText<'a> {
     symbol: &'a str,
     title: Arc<Galley>,
     description: Option<Arc<Galley>>,
     enabled: bool,
-    icon_tone: Color32,
+    icon_enabled: bool,
+    icon: SettingIcon,
+    emphasis: f32,
     description_tint: Color32,
+}
+
+fn setting_icon_font() -> FontId {
+    glyph(SETTING_ICON_SIZE)
+}
+
+fn setting_icon_color(surface: Color32, enabled: bool, icon: SettingIcon, emphasis: f32) -> Color32 {
+    if !enabled {
+        return theme::disabled_title_on(surface);
+    }
+    let base = match icon {
+        SettingIcon::Accent => theme::icon_accent(surface),
+        SettingIcon::Exception(tone) => tone,
+    };
+    let emphasized = base.lerp_to_gamma(theme::text(), emphasis.clamp(0.0, 1.0) * 0.18);
+    if theme::contrast(emphasized, surface) >= theme::ICON_CONTRAST {
+        emphasized
+    } else {
+        base
+    }
 }
 
 fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) {
@@ -256,16 +285,12 @@ fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) 
     } else {
         theme::disabled_title_on(surface)
     };
-    let icon_tone = if text.enabled {
-        text.icon_tone
-    } else {
-        text.icon_tone.gamma_multiply(0.45)
-    };
+    let icon_tone = setting_icon_color(surface, text.icon_enabled, text.icon, text.emphasis);
     ui.painter().text(
         pos2(rect.left() + SETTING_ICON_X, rect.center().y),
         Align2::CENTER_CENTER,
         text.symbol,
-        glyph(17.0),
+        setting_icon_font(),
         icon_tone,
     );
     let title_h = text.title.size().y;
@@ -284,9 +309,20 @@ fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) 
 }
 
 fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: Option<&str>, control: SettingControl<'_>) -> SettingRow {
+    setting_row_with_icon(ui, scale, symbol, title, description, control, SettingIcon::Accent)
+}
+
+fn setting_row_with_icon(
+    ui: &mut Ui,
+    scale: f32,
+    symbol: &str,
+    title: &str,
+    description: Option<&str>,
+    control: SettingControl<'_>,
+    icon: SettingIcon,
+) -> SettingRow {
     let width = ui.available_width();
     let enabled = control.enabled();
-    let kind = control.kind();
     let (title_galley, desc_galley) = setting_row_galleys(ui, title, description, width, &control);
     let row_h = settings_line_height(
         scale,
@@ -299,11 +335,6 @@ fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: 
     let hover = hover_of(ui, &response);
     ui.painter()
         .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
-    let icon_tone = if kind == SettingControlKind::Value {
-        theme::primary()
-    } else {
-        theme::muted().lerp_to_gamma(theme::text(), hover)
-    };
     let (title_top, title_h) = setting_text_block(
         ui,
         rect,
@@ -312,7 +343,9 @@ fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: 
             title: title_galley,
             description: desc_galley,
             enabled,
-            icon_tone,
+            icon_enabled: enabled,
+            icon,
+            emphasis: hover,
             description_tint: theme::description_on(card_surface()),
         },
     );
@@ -2113,11 +2146,28 @@ fn switch_row(ui: &mut Ui, app: &App, width: f32, symbol: &str, text: &str, desc
 }
 
 fn toggle_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
-    toggle_row_at(ui, setting_scale(app), symbol, text, description, on, enabled)
+    toggle_row_with_icon(ui, app, symbol, text, description, on, enabled, SettingIcon::Accent)
 }
 
-fn toggle_row_at(ui: &mut Ui, scale: f32, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
-    let row = setting_row(ui, scale, symbol, text, description, SettingControl::Toggle { on, enabled });
+fn toggle_row_with_icon(
+    ui: &mut Ui,
+    app: &App,
+    symbol: &str,
+    text: &str,
+    description: Option<&str>,
+    on: bool,
+    enabled: bool,
+    icon: SettingIcon,
+) -> bool {
+    let row = setting_row_with_icon(
+        ui,
+        setting_scale(app),
+        symbol,
+        text,
+        description,
+        SettingControl::Toggle { on, enabled },
+        icon,
+    );
     row.response
         .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, text));
     row.toggled
@@ -3930,7 +3980,6 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
     };
-    let icon_tone = theme::muted().lerp_to_gamma(theme::text(), hover);
     let edge = pos2(rect.right() - 14.0, rect.center().y);
     let _caps_left = match (recording, app.saved.hotkey_combos[command as usize]) {
         _ if portal => match hotkeys::portal_trigger(command) {
@@ -3974,7 +4023,9 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
             title: title_galley,
             description: visible_note,
             enabled: true,
-            icon_tone,
+            icon_enabled: enabled,
+            icon: SettingIcon::Accent,
+            emphasis: hover,
             description_tint: desc_tint,
         },
     );
@@ -3989,7 +4040,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
 fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let open = animated_bool(ui.ctx(), Id::new("discord-open"), app.saved.discord, 0.16);
     section(ui, "Discord", |ui| {
-        if toggle_row(
+        if toggle_row_with_icon(
             ui,
             app,
             icon::DISCORD_LOGO,
@@ -3997,6 +4048,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Some("Display your current song on Discord Rich Presence."),
             app.saved.discord,
             true,
+            SettingIcon::Exception(theme::description_on(card_surface())),
         ) {
             out.push(Action::ShowOnDiscord(!app.saved.discord));
         }
@@ -4026,7 +4078,15 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ] {
             let chosen = app.saved.discord_headline == headline;
             let symbol = if chosen { icon::CHECK } else { "" };
-            let row = wide_row(&mut inner, size, symbol, glyph(15.0), theme::accent(), text, None);
+            let row = wide_row(
+                &mut inner,
+                size,
+                symbol,
+                glyph(15.0),
+                theme::icon_accent(card_surface()),
+                text,
+                None,
+            );
             row.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, chosen, text));
             if row.clicked() {
                 out.push(Action::DiscordHeadline(headline));
@@ -4035,9 +4095,13 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         let (row, _) = inner.allocate_exact_size(size, Sense::hover());
         if app.saved.discord_headline == Headline::Custom {
             let at = pos2(row.left() + 22.0, row.center().y);
-            inner
-                .painter()
-                .text(at, Align2::CENTER_CENTER, icon::CHECK, glyph(15.0), theme::accent());
+            inner.painter().text(
+                at,
+                Align2::CENTER_CENTER,
+                icon::CHECK,
+                glyph(15.0),
+                theme::icon_accent(card_surface()),
+            );
         }
         let field = Rect::from_min_max(
             pos2(row.left() + 38.0, row.top() + 5.0),
@@ -9409,6 +9473,31 @@ mod tests {
                 );
                 let notice = notice_galley(ui, "Overlay is not available here", 560.0);
                 assert_eq!(notice.job.sections[0].format.font_id, title_font);
+            });
+        });
+    }
+
+    #[test]
+    fn settings_icons_share_one_size_column_and_color_function() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |_ui| {
+                assert_eq!(SETTING_ICON_X, 22.0);
+                assert_eq!(SETTING_ICON_SIZE, 17.0);
+                assert_eq!(setting_icon_font(), glyph(SETTING_ICON_SIZE));
+                let surface = card_surface();
+                let accent = theme::icon_accent(surface);
+                assert!(theme::contrast(accent, surface) >= theme::ICON_CONTRAST);
+                for emphasis in [0.0, 0.5, 1.0] {
+                    let shown = setting_icon_color(surface, true, SettingIcon::Accent, emphasis);
+                    assert!(theme::contrast(shown, surface) >= theme::ICON_CONTRAST);
+                }
+                let disabled = setting_icon_color(surface, false, SettingIcon::Accent, 1.0);
+                assert_eq!(disabled, theme::disabled_title_on(surface));
+                assert!(theme::contrast(disabled, surface) >= theme::ICON_CONTRAST);
+                let exception = theme::description_on(surface);
+                assert_eq!(setting_icon_color(surface, true, SettingIcon::Exception(exception), 0.0), exception);
             });
         });
     }
