@@ -131,7 +131,32 @@ fn ensure_contrast(color: Color32, text: Color32, surface: Color32, target: f32)
 }
 
 pub const ICON_CONTRAST: f32 = 3.0;
+pub const DIMMED_CONTRAST: f32 = 2.0;
+const DIMMED_TARGET: f32 = 2.3;
 const ICON_CHROMA_EPSILON: f64 = 0.002;
+
+pub fn dimmed_on(surface: Color32) -> Color32 {
+    dimmed_on_in(get(), surface)
+}
+
+fn dimmed_on_in(palette: Palette, surface: Color32) -> Color32 {
+    let base = disabled_title_on_in(palette, surface);
+    let tone = |factor: f32| compose_over(base.gamma_multiply(factor), surface);
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..24 {
+        let middle = (low + high) / 2.0;
+        if contrast(tone(middle), surface) < DIMMED_TARGET {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let mut factor = high;
+    while contrast(tone(factor), surface) < DIMMED_CONTRAST && factor < 1.0 {
+        factor = (factor + 0.02).min(1.0);
+    }
+    tone(factor)
+}
 
 /// Returns the accent-derived icon color with contrast >= 3:1 over `surface`.
 pub fn icon_accent(surface: Color32) -> Color32 {
@@ -1395,6 +1420,121 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn blocked_title_matches_the_old_opacity_dimming_with_a_two_to_one_floor() {
+        eprintln!("palette/surface          opacity-before  blocked-after");
+        for (name, palette) in test_palettes() {
+            for (surface_name, surface) in surfaces(palette) {
+                let before = contrast(
+                    compose_over(disabled_title_on_in(palette, surface).gamma_multiply(0.4), surface),
+                    surface,
+                );
+                let after = contrast(dimmed_on_in(palette, surface), surface);
+                eprintln!("{name:24}/{surface_name:8} {before:6.2} -> {after:5.2}");
+                assert!(
+                    after >= DIMMED_CONTRAST,
+                    "{name}/{surface_name}: blocked title contrast {after:.2} < {DIMMED_CONTRAST}"
+                );
+                assert!(
+                    after < ICON_CONTRAST,
+                    "{name}/{surface_name}: blocked title contrast {after:.2} is not dimmed"
+                );
+                assert!(
+                    (after - DIMMED_TARGET).abs() < 0.25,
+                    "{name}/{surface_name}: blocked title contrast {after:.2} missed {DIMMED_TARGET}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn row_states_keep_minimum_contrast_with_and_without_cover_tint() {
+        let light = parsed_palette(
+            "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
+        );
+        let bases = [("dark", Palette::ORIGINAL), ("light", light)];
+        let tints = [
+            ("wallpaper", None),
+            ("cover-orange", Some(rgb(0xFF7A00))),
+            ("cover-blue", Some(rgb(0x0080FF))),
+        ];
+        for (base_name, base) in bases {
+            for (tint_name, tint) in tints {
+                let palette = tint.map_or(base, |tint| for_cover(base, tint));
+                for (surface_name, surface) in surfaces(palette) {
+                    let description = description_on_in(palette, surface);
+                    let description_ratio = contrast(description, surface);
+                    assert!(
+                        description_ratio >= 4.5,
+                        "{base_name}/{tint_name}/{surface_name}: description contrast {description_ratio:.2} < 4.5"
+                    );
+                    for state in ["Active", "Off", "Blocked"] {
+                        let (icon, title) = match state {
+                            "Active" => (icon_accent_in(palette, surface), palette.text),
+                            "Off" => (dimmed_on_in(palette, surface), palette.text),
+                            _ => (dimmed_on_in(palette, surface), dimmed_on_in(palette, surface)),
+                        };
+                        let icon_ratio = contrast(icon, surface);
+                        let title_ratio = contrast(title, surface);
+                        match state {
+                            "Active" => {
+                                assert!(
+                                    icon_ratio >= ICON_CONTRAST,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: icon {icon_ratio:.2} < {ICON_CONTRAST}"
+                                );
+                                assert!(
+                                    title_ratio >= 4.5,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: title {title_ratio:.2} < 4.5"
+                                );
+                            }
+                            "Off" => {
+                                assert!(
+                                    icon_ratio >= DIMMED_CONTRAST,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: icon {icon_ratio:.2} < {DIMMED_CONTRAST}"
+                                );
+                                assert!(
+                                    title_ratio >= 4.5,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: title {title_ratio:.2} < 4.5"
+                                );
+                            }
+                            _ => {
+                                assert!(
+                                    icon_ratio >= DIMMED_CONTRAST,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: icon {icon_ratio:.2} < {DIMMED_CONTRAST}"
+                                );
+                                assert!(
+                                    title_ratio >= DIMMED_CONTRAST && title_ratio < ICON_CONTRAST,
+                                    "{base_name}/{tint_name}/{surface_name}/{state}: title {title_ratio:.2} outside {DIMMED_CONTRAST}..{ICON_CONTRAST}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_song_the_wallpaper_palette_supplies_the_icon_accent() {
+        let held = for_cover(Palette::ORIGINAL, rgb(0x11AA33));
+        for (name, palette) in test_palettes() {
+            assert_eq!(resolve(Request::Wallpaper, palette, held), palette, "{name}: kept the song tint");
+            for (surface_name, surface) in surfaces(palette) {
+                let icon = icon_accent_in(resolve(Request::Wallpaper, palette, held), surface);
+                assert_eq!(
+                    icon,
+                    icon_accent_in(palette, surface),
+                    "{name}/{surface_name}: no-song icon ignored the wallpaper accent"
+                );
+                assert!(
+                    contrast(icon, surface) >= ICON_CONTRAST,
+                    "{name}/{surface_name}: no-song icon {:.2} < {ICON_CONTRAST}",
+                    contrast(icon, surface)
+                );
             }
         }
     }

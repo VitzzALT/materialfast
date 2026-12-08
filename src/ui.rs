@@ -136,6 +136,58 @@ const SETTING_DESC_ROWS: usize = 16;
 const SETTING_TEXT_X: f32 = 46.0;
 const SETTING_ICON_X: f32 = 22.0;
 const SETTING_ICON_SIZE: f32 = 17.0;
+const BLOCKED_CONTROL_DIM: f32 = 0.4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum RowState {
+    Active,
+    Off,
+    Blocked,
+}
+
+impl RowState {
+    fn toggle(on: bool) -> Self {
+        if on { Self::Active } else { Self::Off }
+    }
+
+    fn dependent(prerequisite: bool, on: bool) -> Self {
+        if prerequisite { Self::toggle(on) } else { Self::Blocked }
+    }
+
+    fn value(available: bool) -> Self {
+        if available { Self::Active } else { Self::Blocked }
+    }
+
+    fn interactive(self) -> bool {
+        self != Self::Blocked
+    }
+
+    fn icon_on(self, surface: Color32, emphasis: f32) -> Color32 {
+        match self {
+            Self::Active => {
+                let accent = theme::icon_accent(surface);
+                let emphasized = accent.lerp_to_gamma(theme::text(), emphasis.clamp(0.0, 1.0) * 0.18);
+                if theme::contrast(emphasized, surface) >= theme::ICON_CONTRAST {
+                    emphasized
+                } else {
+                    accent
+                }
+            }
+            Self::Off | Self::Blocked => theme::dimmed_on(surface),
+        }
+    }
+
+    fn title_on(self, surface: Color32) -> Color32 {
+        match self {
+            Self::Active | Self::Off => theme::text(),
+            Self::Blocked => theme::dimmed_on(surface),
+        }
+    }
+}
+
+fn blocked_dim(state: RowState) -> f32 {
+    if state == RowState::Blocked { BLOCKED_CONTROL_DIM } else { 1.0 }
+}
 
 // Pure: line height for a settings row given real text galley heights and ui_scale.
 // No pixel offsets; height derives from title + description + padding, scaled.
@@ -168,9 +220,9 @@ enum SettingControlKind {
 }
 
 enum SettingControl<'a> {
-    Toggle { on: bool, enabled: bool },
-    Value { text: &'a str, enabled: bool },
-    Slider { value: f32, enabled: bool },
+    Toggle { on: bool, state: RowState },
+    Value { text: &'a str, state: RowState },
+    Slider { value: f32, state: RowState },
 }
 
 impl SettingControl<'_> {
@@ -182,14 +234,14 @@ impl SettingControl<'_> {
         }
     }
 
-    fn enabled(&self) -> bool {
+    fn state(&self) -> RowState {
         match self {
-            Self::Toggle { enabled, .. } | Self::Value { enabled, .. } | Self::Slider { enabled, .. } => *enabled,
+            Self::Toggle { state, .. } | Self::Value { state, .. } | Self::Slider { state, .. } => *state,
         }
     }
 
     fn interactive(&self) -> bool {
-        self.enabled()
+        self.state().interactive()
     }
 
     fn text_width(&self, width: f32) -> f32 {
@@ -208,13 +260,15 @@ struct SettingRow {
     slider: Option<f32>,
 }
 
-fn setting_galleys(ui: &Ui, title: &str, description: Option<&str>, text_width: f32, enabled: bool) -> (Arc<Galley>, Option<Arc<Galley>>) {
+fn setting_galleys(
+    ui: &Ui,
+    title: &str,
+    description: Option<&str>,
+    text_width: f32,
+    state: RowState,
+) -> (Arc<Galley>, Option<Arc<Galley>>) {
     let surface = card_surface();
-    let title_color = if enabled {
-        theme::text()
-    } else {
-        theme::disabled_title_on(surface)
-    };
+    let title_color = state.title_on(surface);
     let desc_color = theme::description_on(surface);
     let title = fit(ui, title, setting_title_font(), title_color, text_width, 1);
     let description = description.map(|text| fit(ui, text, setting_description_font(), desc_color, text_width, SETTING_DESC_ROWS));
@@ -228,7 +282,7 @@ fn setting_row_galleys(
     width: f32,
     control: &SettingControl<'_>,
 ) -> (Arc<Galley>, Option<Arc<Galley>>) {
-    setting_galleys(ui, title, description, control.text_width(width), control.enabled())
+    setting_galleys(ui, title, description, control.text_width(width), control.state())
 }
 
 fn setting_row_measure(ui: &Ui, scale: f32, width: f32, title: &str, description: Option<&str>, control: &SettingControl<'_>) -> f32 {
@@ -241,19 +295,11 @@ fn setting_row_measure(ui: &Ui, scale: f32, width: f32, title: &str, description
     )
 }
 
-#[derive(Clone, Copy)]
-enum SettingIcon {
-    Accent,
-    Exception(Color32),
-}
-
 struct SettingText<'a> {
     symbol: &'a str,
     title: Arc<Galley>,
     description: Option<Arc<Galley>>,
-    enabled: bool,
-    icon_enabled: bool,
-    icon: SettingIcon,
+    state: RowState,
     emphasis: f32,
     description_tint: Color32,
 }
@@ -262,30 +308,14 @@ fn setting_icon_font() -> FontId {
     glyph(SETTING_ICON_SIZE)
 }
 
-fn setting_icon_color(surface: Color32, enabled: bool, icon: SettingIcon, emphasis: f32) -> Color32 {
-    if !enabled {
-        return theme::disabled_title_on(surface);
-    }
-    let base = match icon {
-        SettingIcon::Accent => theme::icon_accent(surface),
-        SettingIcon::Exception(tone) => tone,
-    };
-    let emphasized = base.lerp_to_gamma(theme::text(), emphasis.clamp(0.0, 1.0) * 0.18);
-    if theme::contrast(emphasized, surface) >= theme::ICON_CONTRAST {
-        emphasized
-    } else {
-        base
-    }
+fn setting_icon_color(surface: Color32, state: RowState, emphasis: f32) -> Color32 {
+    state.icon_on(surface, emphasis)
 }
 
 fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) {
     let surface = card_surface();
-    let title_color = if text.enabled {
-        theme::text()
-    } else {
-        theme::disabled_title_on(surface)
-    };
-    let icon_tone = setting_icon_color(surface, text.icon_enabled, text.icon, text.emphasis);
+    let title_color = text.state.title_on(surface);
+    let icon_tone = setting_icon_color(surface, text.state, text.emphasis);
     ui.painter().text(
         pos2(rect.left() + SETTING_ICON_X, rect.center().y),
         Align2::CENTER_CENTER,
@@ -309,20 +339,8 @@ fn setting_text_block(ui: &Ui, rect: Rect, text: SettingText<'_>) -> (f32, f32) 
 }
 
 fn setting_row(ui: &mut Ui, scale: f32, symbol: &str, title: &str, description: Option<&str>, control: SettingControl<'_>) -> SettingRow {
-    setting_row_with_icon(ui, scale, symbol, title, description, control, SettingIcon::Accent)
-}
-
-fn setting_row_with_icon(
-    ui: &mut Ui,
-    scale: f32,
-    symbol: &str,
-    title: &str,
-    description: Option<&str>,
-    control: SettingControl<'_>,
-    icon: SettingIcon,
-) -> SettingRow {
     let width = ui.available_width();
-    let enabled = control.enabled();
+    let state = control.state();
     let (title_galley, desc_galley) = setting_row_galleys(ui, title, description, width, &control);
     let row_h = settings_line_height(
         scale,
@@ -332,7 +350,7 @@ fn setting_row_with_icon(
     );
     let sense = if control.interactive() { Sense::click() } else { Sense::hover() };
     let (rect, response) = ui.allocate_exact_size(vec2(width, row_h), sense);
-    let hover = hover_of(ui, &response);
+    let hover = if state.interactive() { hover_of(ui, &response) } else { 0.0 };
     ui.painter()
         .rect_filled(rect, ROW_RADIUS, translucent(theme::secondary_container(), hover));
     let (title_top, title_h) = setting_text_block(
@@ -342,9 +360,7 @@ fn setting_row_with_icon(
             symbol,
             title: title_galley,
             description: desc_galley,
-            enabled,
-            icon_enabled: enabled,
-            icon,
+            state,
             emphasis: hover,
             description_tint: theme::description_on(card_surface()),
         },
@@ -352,9 +368,9 @@ fn setting_row_with_icon(
     let mut toggled = false;
     let mut slider = None;
     match control {
-        SettingControl::Toggle { on, enabled } => {
+        SettingControl::Toggle { on, state } => {
             let lit = animated_bool(ui.ctx(), response.id.with("switch"), on, HOVER_TIME);
-            let dim = if enabled { 1.0 } else { 0.45 };
+            let dim = blocked_dim(state);
             let track = Rect::from_center_size(pos2(rect.right() - 27.0, rect.center().y), vec2(30.0, 18.0));
             ui.painter().rect_filled(
                 track,
@@ -367,14 +383,10 @@ fn setting_row_with_icon(
                 6.0,
                 theme::outline().lerp_to_gamma(theme::on_primary(), lit).gamma_multiply(dim),
             );
-            toggled = enabled && response.clicked();
+            toggled = state.interactive() && response.clicked();
         }
-        SettingControl::Value { text, enabled } => {
-            let tone = if enabled {
-                theme::on_primary_container()
-            } else {
-                theme::on_primary_container().gamma_multiply(0.45)
-            };
+        SettingControl::Value { text, state } => {
+            let tone = theme::on_primary_container().gamma_multiply(blocked_dim(state));
             label(
                 ui,
                 pos2(rect.right() - 22.0, rect.center().y),
@@ -385,25 +397,29 @@ fn setting_row_with_icon(
                 120.0,
             );
         }
-        SettingControl::Slider { value, enabled } => {
+        SettingControl::Slider { value, state } => {
             let fraction = (value - OVERLAY_OPACITY_MIN) / (1.0 - OVERLAY_OPACITY_MIN);
+            let dim = blocked_dim(state);
             let track_y = title_top + title_h / 2.0;
             let track = Rect::from_center_size(pos2(rect.right() - 27.0 - SLIDER_WIDTH / 2.0, track_y), vec2(SLIDER_WIDTH, 4.0));
             let reach = pos2(track.left() + track.width() * fraction, track_y);
-            ui.painter().rect_filled(track, 2.0, veil(0.16));
-            ui.painter()
-                .rect_filled(Rect::from_min_max(track.min, pos2(reach.x, track.bottom())), 2.0, theme::accent());
-            ui.painter().circle_filled(reach, 7.0, theme::text());
+            ui.painter().rect_filled(track, 2.0, veil(0.16).gamma_multiply(dim));
+            ui.painter().rect_filled(
+                Rect::from_min_max(track.min, pos2(reach.x, track.bottom())),
+                2.0,
+                theme::accent().gamma_multiply(dim),
+            );
+            ui.painter().circle_filled(reach, 7.0, theme::text().gamma_multiply(dim));
             label(
                 ui,
                 pos2(track.left() - 14.0, track_y),
                 Align2::RIGHT_CENTER,
                 &format!("{}%", (value * 100.0).round()),
                 sans(12.5),
-                theme::muted(),
+                theme::muted().gamma_multiply(dim),
                 60.0,
             );
-            if enabled {
+            if state.interactive() {
                 let grab = ui.interact(track.expand2(vec2(10.0, 12.0)), Id::new(("slider", title)), Sense::click_and_drag());
                 describe(&grab, title);
                 if let Some(pointer) = grab.interact_pointer_pos().filter(|_| grab.dragged() || grab.clicked()) {
@@ -2104,7 +2120,10 @@ fn switch_row_height(ui: &Ui, scale: f32, width: f32, text: &str, description: O
             width,
             text,
             Some(description),
-            &SettingControl::Toggle { on: false, enabled: true },
+            &SettingControl::Toggle {
+                on: false,
+                state: RowState::Off,
+            },
         )
     } else {
         SETTING_ROW * scale
@@ -2145,31 +2164,17 @@ fn switch_row(ui: &mut Ui, app: &App, width: f32, symbol: &str, text: &str, desc
     switch_row_at(ui, scale, width, symbol, text, description, on)
 }
 
-fn toggle_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, description: Option<&str>, on: bool, enabled: bool) -> bool {
-    toggle_row_with_icon(ui, app, symbol, text, description, on, enabled, SettingIcon::Accent)
-}
-
-fn toggle_row_with_icon(
-    ui: &mut Ui,
-    app: &App,
-    symbol: &str,
-    text: &str,
-    description: Option<&str>,
-    on: bool,
-    enabled: bool,
-    icon: SettingIcon,
-) -> bool {
-    let row = setting_row_with_icon(
+fn toggle_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, description: Option<&str>, on: bool, state: RowState) -> bool {
+    let row = setting_row(
         ui,
         setting_scale(app),
         symbol,
         text,
         description,
-        SettingControl::Toggle { on, enabled },
-        icon,
+        SettingControl::Toggle { on, state },
     );
     row.response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, on, text));
+        .widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, state.interactive(), on, text));
     row.toggled
 }
 
@@ -3934,19 +3939,20 @@ fn hotkey_text_width(width: f32) -> f32 {
     (width - 190.0).max(80.0)
 }
 
-fn hotkey_row_galleys(ui: &Ui, name: &str, note: &str, width: f32) -> (Arc<Galley>, Option<Arc<Galley>>) {
-    setting_galleys(ui, name, Some(note), hotkey_text_width(width), true)
+fn hotkey_row_galleys(ui: &Ui, name: &str, note: &str, width: f32, state: RowState) -> (Arc<Galley>, Option<Arc<Galley>>) {
+    setting_galleys(ui, name, Some(note), hotkey_text_width(width), state)
 }
 
 #[cfg(test)]
 fn hotkey_row_height(ui: &Ui, scale: f32) -> f32 {
-    let (title, note) = hotkey_row_galleys(ui, "X", "X", ui.available_width());
+    let (title, note) = hotkey_row_galleys(ui, "X", "X", ui.available_width(), RowState::Active);
     settings_line_height(scale, title.size().y, note.expect("note galley").size().y, true)
 }
 
-fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut Vec<Action>) {
+fn hotkey_row(ui: &mut Ui, app: &App, command: Command, state: RowState, out: &mut Vec<Action>) {
     let portal = hotkeys::through_portal();
-    let sense = if enabled && !portal { Sense::click() } else { Sense::hover() };
+    let interactive = state.interactive();
+    let sense = if interactive && !portal { Sense::click() } else { Sense::hover() };
     let recording = app.recording == Some(command);
     let taken = app.hotkey_taken.contains(&command);
     let scale = setting_scale(app);
@@ -3955,13 +3961,13 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         (false, true) => "In use by another app",
         (false, false) => "",
     };
-    let fallback = if note.is_empty() && !enabled {
+    let fallback = if note.is_empty() && !interactive {
         "Requires Global hotkeys to be enabled."
     } else {
         note
     };
     let measured = if fallback.is_empty() { "X" } else { fallback };
-    let (title_galley, note_galley) = hotkey_row_galleys(ui, command.name(), measured, ui.available_width());
+    let (title_galley, note_galley) = hotkey_row_galleys(ui, command.name(), measured, ui.available_width(), state);
     let row_h = settings_line_height(
         scale,
         title_galley.size().y,
@@ -3969,7 +3975,7 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         true,
     );
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), sense);
-    let hover = if enabled && !portal { hover_of(ui, &response) } else { 0.0 };
+    let hover = if interactive && !portal { hover_of(ui, &response) } else { 0.0 };
     let lit = animated_bool(ui.ctx(), response.id.with("recording"), recording, HOVER_TIME);
     ui.painter().rect_filled(rect, ROW_RADIUS, veil(0.06 * hover.max(lit)));
     let symbol = match command {
@@ -3980,30 +3986,47 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
         Command::VolumeDown => icon::SPEAKER_LOW,
         Command::Overlay => icon::PICTURE_IN_PICTURE,
     };
+    let blocked = state == RowState::Blocked;
+    let surface = card_surface();
+    let control_tone = |tone: Color32| if blocked { theme::dimmed_on(surface) } else { tone };
     let edge = pos2(rect.right() - 14.0, rect.center().y);
     let _caps_left = match (recording, app.saved.hotkey_combos[command as usize]) {
         _ if portal => match hotkeys::portal_trigger(command) {
-            Some(trigger) => keycaps(ui, edge, &trigger.split('+').map(str::to_owned).collect::<Vec<_>>(), theme::text()),
+            Some(trigger) => keycaps(
+                ui,
+                edge,
+                &trigger.split('+').map(str::to_owned).collect::<Vec<_>>(),
+                control_tone(theme::text()),
+            ),
             None => label(
                 ui,
                 edge,
                 Align2::RIGHT_CENTER,
                 "Set in system settings",
                 sans(12.5),
-                theme::faint(),
+                control_tone(theme::faint()),
                 160.0,
             )
             .left(),
         },
-        (true, _) => keycaps(ui, edge, &["Press keys\u{2026}".to_owned()], theme::accent()),
-        (false, Some(combo)) => keycaps(ui, edge, &combo.parts(), theme::text()),
-        (false, None) => label(ui, edge, Align2::RIGHT_CENTER, "Not set", sans(12.5), theme::faint(), 120.0).left(),
+        (true, _) => keycaps(ui, edge, &["Press keys\u{2026}".to_owned()], control_tone(theme::accent())),
+        (false, Some(combo)) => keycaps(ui, edge, &combo.parts(), control_tone(theme::text())),
+        (false, None) => label(
+            ui,
+            edge,
+            Align2::RIGHT_CENTER,
+            "Not set",
+            sans(12.5),
+            control_tone(theme::faint()),
+            120.0,
+        )
+        .left(),
     };
     let shown = animated_bool(ui.ctx(), response.id.with("note"), !note.is_empty(), HOVER_TIME);
-    let note_tone = if taken && !recording {
+    let note_tone = if taken && !recording && !blocked {
         theme::accent()
     } else {
-        theme::description_on(card_surface())
+        theme::description_on(surface)
     };
     let visible_note = if fallback.is_empty() || (shown <= 0.0 && !note.is_empty()) {
         None
@@ -4022,14 +4045,12 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
             symbol,
             title: title_galley,
             description: visible_note,
-            enabled: true,
-            icon_enabled: enabled,
-            icon: SettingIcon::Accent,
+            state,
             emphasis: hover,
             description_tint: desc_tint,
         },
     );
-    if enabled {
+    if interactive {
         describe(&response, command.name());
         if response.clicked() {
             out.push(Action::Record((!recording).then_some(command)));
@@ -4040,15 +4061,14 @@ fn hotkey_row(ui: &mut Ui, app: &App, command: Command, enabled: bool, out: &mut
 fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     let open = animated_bool(ui.ctx(), Id::new("discord-open"), app.saved.discord, 0.16);
     section(ui, "Discord", |ui| {
-        if toggle_row_with_icon(
+        if toggle_row(
             ui,
             app,
             icon::DISCORD_LOGO,
             "Show on Discord",
             Some("Display your current song on Discord Rich Presence."),
             app.saved.discord,
-            true,
-            SettingIcon::Exception(theme::description_on(card_surface())),
+            RowState::toggle(app.saved.discord),
         ) {
             out.push(Action::ShowOnDiscord(!app.saved.discord));
         }
@@ -4083,7 +4103,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 size,
                 symbol,
                 glyph(15.0),
-                theme::icon_accent(card_surface()),
+                setting_icon_color(card_surface(), RowState::Active, 0.0),
                 text,
                 None,
             );
@@ -4100,7 +4120,7 @@ fn discord_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
                 Align2::CENTER_CENTER,
                 icon::CHECK,
                 glyph(15.0),
-                theme::icon_accent(card_surface()),
+                setting_icon_color(card_surface(), RowState::Active, 0.0),
             );
         }
         let field = Rect::from_min_max(
@@ -4139,13 +4159,15 @@ fn notice_galley(ui: &Ui, reason: &str, width: f32) -> Arc<Galley> {
 fn notice_section(ui: &mut Ui, app: &App, title: &str, symbol: &str, reason: &str) {
     let scale = setting_scale(app);
     let text_width = ui.available_width().min(SETTINGS_WIDTH) - 2.0 * CARD_PAD - 58.0;
-    let tint = theme::description_on(card_surface());
+    let surface = card_surface();
+    let tint = theme::description_on(surface);
+    let icon_tone = setting_icon_color(surface, RowState::Blocked, 0.0);
     let galley = notice_galley(ui, reason, text_width);
     let row_height = settings_line_height(scale, galley.size().y, 0.0, false);
     section(ui, title, |ui| {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), row_height), Sense::hover());
         let at = pos2(row.left() + SETTING_ICON_X, row.center().y);
-        ui.painter().text(at, Align2::CENTER_CENTER, symbol, glyph(17.0), tint);
+        ui.painter().text(at, Align2::CENTER_CENTER, symbol, setting_icon_font(), icon_tone);
         let at = pos2(row.left() + SETTING_TEXT_X, row.center().y - galley.size().y / 2.0);
         ui.painter().galley(at, galley, tint);
     });
@@ -4164,14 +4186,12 @@ fn hotkey_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Enable global hotkeys",
             Some("Control playback with keyboard shortcuts even when Materialfast is not focused."),
             app.saved.hotkeys,
-            true,
+            RowState::toggle(app.saved.hotkeys),
         ) {
             out.push(Action::GlobalHotkeys(!app.saved.hotkeys));
         }
-        let on = animated_bool(ui.ctx(), Id::new("hotkeys-on"), app.saved.hotkeys, 0.16);
-        ui.multiply_opacity(egui::lerp(0.4..=1.0, on));
         for command in hotkeys::listed() {
-            hotkey_row(ui, app, command, app.saved.hotkeys, out);
+            hotkey_row(ui, app, command, RowState::value(app.saved.hotkeys), out);
         }
     });
     let reset_at = pos2(card.right() - 10.0, card.top() - 15.0);
@@ -4207,7 +4227,7 @@ fn window_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Minimize to tray on close",
             Some("Keep Materialfast running in the system tray when you close the window."),
             app.saved.hide_on_close,
-            true,
+            RowState::toggle(app.saved.hide_on_close),
         ) {
             out.push(Action::HideOnClose(!app.saved.hide_on_close));
         }
@@ -4222,13 +4242,16 @@ fn slider_row_height(ui: &Ui, scale: f32, width: f32, text: &str, description: O
         width,
         text,
         description,
-        &SettingControl::Slider { value: 1.0, enabled: true },
+        &SettingControl::Slider {
+            value: 1.0,
+            state: RowState::Active,
+        },
     )
 }
 
-fn slider_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, value: f32, enabled: bool, description: Option<&str>) -> Option<f32> {
+fn slider_row(ui: &mut Ui, app: &App, symbol: &str, text: &str, value: f32, state: RowState, description: Option<&str>) -> Option<f32> {
     let scale = setting_scale(app);
-    let row = setting_row(ui, scale, symbol, text, description, SettingControl::Slider { value, enabled });
+    let row = setting_row(ui, scale, symbol, text, description, SettingControl::Slider { value, state });
     row.slider
 }
 
@@ -4250,19 +4273,17 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Enable overlay",
             Some("Show a small floating player on top of other windows."),
             app.saved.overlay,
-            true,
+            RowState::toggle(app.saved.overlay),
         ) {
             out.push(Action::OverlayEnabled(!app.saved.overlay));
         }
-        let on = animated_bool(ui.ctx(), Id::new("overlay-on"), app.saved.overlay, 0.16);
-        ui.multiply_opacity(egui::lerp(0.4..=1.0, on));
         if let Some(opacity) = slider_row(
             ui,
             app,
             icon::CIRCLE_HALF,
             "Opacity",
             usable_opacity(app.saved.overlay_opacity),
-            app.saved.overlay,
+            RowState::value(app.saved.overlay),
             Some("Adjust the transparency of the floating player. Requires Floating player to be enabled."),
         ) {
             out.push(Action::OverlayOpacity(opacity));
@@ -4274,7 +4295,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Show playback controls",
             Some("Display play, previous, and next buttons on the overlay."),
             app.saved.overlay_controls,
-            true,
+            RowState::dependent(app.saved.overlay, app.saved.overlay_controls),
         ) {
             out.push(Action::OverlayControls(!app.saved.overlay_controls));
         }
@@ -4285,7 +4306,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Show next up",
             Some("Show the next song in the queue on the overlay."),
             app.saved.overlay_next_up,
-            true,
+            RowState::dependent(app.saved.overlay, app.saved.overlay_next_up),
         ) {
             out.push(Action::OverlayNextUp(!app.saved.overlay_next_up));
         }
@@ -4309,6 +4330,7 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
 
 fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
     section(ui, "Appearance", |ui| {
+        let overlay_ready = app.saved.overlay && overlay_unavailable().is_none();
         let row = setting_row(
             ui,
             setting_scale(app),
@@ -4317,7 +4339,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Some("Escolhe o formato da capa do álbum."),
             SettingControl::Value {
                 text: expressive::cover_name(app.saved.cover_shape),
-                enabled: true,
+                state: RowState::Active,
             },
         );
         let preview = Rect::from_center_size(pos2(row.rect.right() - 158.0, row.rect.center().y), Vec2::splat(26.0));
@@ -4334,7 +4356,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Some("Define onde o visualizador aparece: em cima ou embaixo da fila."),
             SettingControl::Value {
                 text: spectrum_position_name(app.saved.spectrum_position),
-                enabled: true,
+                state: RowState::Active,
             },
         );
         if row.response.clicked() {
@@ -4347,7 +4369,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Dynamic Material You",
             Some("Adapta as cores do app ao seu sistema e à capa da música."),
             app.saved.dynamic_colors,
-            true,
+            RowState::toggle(app.saved.dynamic_colors),
         ) {
             out.push(Action::DynamicColors(!app.saved.dynamic_colors));
         }
@@ -4358,7 +4380,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Spectrum visualizer",
             Some("Mostra barras animadas que reagem à música."),
             app.saved.spectrum_visible,
-            true,
+            RowState::toggle(app.saved.spectrum_visible),
         ) {
             out.push(Action::SpectrumVisible(!app.saved.spectrum_visible));
         }
@@ -4369,7 +4391,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Vinyl record",
             Some("Mostra um disco de vinil atrás da capa no player."),
             app.saved.vinyl_visible,
-            true,
+            RowState::toggle(app.saved.vinyl_visible),
         ) {
             out.push(Action::VinylVisible(!app.saved.vinyl_visible));
         }
@@ -4380,7 +4402,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Vinyl rotation",
             Some("Gira o disco enquanto a música toca. Depende de Vinyl record ligado."),
             app.saved.vinyl_rotation,
-            app.saved.vinyl_visible,
+            RowState::dependent(app.saved.vinyl_visible, app.saved.vinyl_rotation),
         ) {
             out.push(Action::VinylRotation(!app.saved.vinyl_rotation));
         }
@@ -4391,7 +4413,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Album artwork",
             Some("Mostra a capa do álbum no player e na fila."),
             app.saved.album_artwork,
-            true,
+            RowState::toggle(app.saved.album_artwork),
         ) {
             out.push(Action::AlbumArtwork(!app.saved.album_artwork));
         }
@@ -4402,7 +4424,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Cover in floating player",
             Some("Mostra a capa no player flutuante."),
             app.saved.overlay_cover,
-            true,
+            RowState::dependent(overlay_ready, app.saved.overlay_cover),
         ) {
             out.push(Action::OverlayCover(!app.saved.overlay_cover));
         }
@@ -4413,7 +4435,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             "Minilyrics",
             Some("Mostra a linha atual da letra no player."),
             app.saved.mini_lyrics,
-            true,
+            RowState::toggle(app.saved.mini_lyrics),
         ) {
             out.push(Action::MiniLyrics(!app.saved.mini_lyrics));
         }
@@ -4431,7 +4453,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Some(description),
             SettingControl::Value {
                 text: mini_lyrics_position_name(app.saved.mini_lyrics_position),
-                enabled,
+                state: RowState::value(enabled),
             },
         );
         if enabled && row.response.clicked() {
@@ -4446,7 +4468,7 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             Some("Additional zoom on top of system scaling."),
             SettingControl::Value {
                 text: &label_txt,
-                enabled: true,
+                state: RowState::Active,
             },
         );
         if row.response.clicked() {
@@ -9448,12 +9470,18 @@ mod tests {
                 assert_eq!(title_font, medium(SETTING_TITLE_SIZE));
                 assert_eq!(description_font, sans(SETTING_DESC_SIZE));
                 for control in [
-                    SettingControl::Toggle { on: false, enabled: true },
+                    SettingControl::Toggle {
+                        on: false,
+                        state: RowState::Off,
+                    },
                     SettingControl::Value {
                         text: "Circle",
-                        enabled: true,
+                        state: RowState::Active,
                     },
-                    SettingControl::Slider { value: 1.0, enabled: true },
+                    SettingControl::Slider {
+                        value: 1.0,
+                        state: RowState::Active,
+                    },
                 ] {
                     let (title, description) = setting_row_galleys(ui, "Title", Some("Description"), 640.0, &control);
                     assert_eq!(title.job.sections[0].format.font_id, title_font);
@@ -9462,7 +9490,7 @@ mod tests {
                         description_font
                     );
                 }
-                let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
+                let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0, RowState::Active);
                 assert_eq!(title.job.sections[0].format.font_id, title_font);
                 assert_eq!(note.expect("note galley").job.sections[0].format.font_id, description_font);
                 let (title, description) = wide_row_galleys(ui, "Listening to the song", Some("Description"), 640.0);
@@ -9490,16 +9518,86 @@ mod tests {
                 let accent = theme::icon_accent(surface);
                 assert!(theme::contrast(accent, surface) >= theme::ICON_CONTRAST);
                 for emphasis in [0.0, 0.5, 1.0] {
-                    let shown = setting_icon_color(surface, true, SettingIcon::Accent, emphasis);
+                    let shown = setting_icon_color(surface, RowState::Active, emphasis);
                     assert!(theme::contrast(shown, surface) >= theme::ICON_CONTRAST);
                 }
-                let disabled = setting_icon_color(surface, false, SettingIcon::Accent, 1.0);
-                assert_eq!(disabled, theme::disabled_title_on(surface));
-                assert!(theme::contrast(disabled, surface) >= theme::ICON_CONTRAST);
-                let exception = theme::description_on(surface);
-                assert_eq!(setting_icon_color(surface, true, SettingIcon::Exception(exception), 0.0), exception);
+                assert_eq!(setting_icon_color(surface, RowState::Active, 0.0), accent);
+                for state in [RowState::Off, RowState::Blocked] {
+                    let dimmed = setting_icon_color(surface, state, 1.0);
+                    assert_eq!(dimmed, theme::dimmed_on(surface));
+                    assert!(theme::contrast(dimmed, surface) >= theme::DIMMED_CONTRAST);
+                }
+                let blocked = RowState::Blocked.title_on(surface);
+                assert!(theme::contrast(blocked, surface) >= theme::DIMMED_CONTRAST);
+                assert!(theme::contrast(blocked, surface) < theme::ICON_CONTRAST);
+                assert_eq!(RowState::Off.title_on(surface), theme::text());
+                assert_eq!(RowState::Active.title_on(surface), theme::text());
+                assert!(theme::contrast(theme::description_on(surface), surface) >= 4.5);
             });
         });
+    }
+
+    #[test]
+    fn overlay_off_blocks_opacity_controls_and_next_up_until_it_returns() {
+        assert_eq!(RowState::value(false), RowState::Blocked);
+        assert_eq!(RowState::value(true), RowState::Active);
+        for overlay in [false, true] {
+            for on in [false, true] {
+                let opacity = RowState::value(overlay);
+                let controls = RowState::dependent(overlay, on);
+                let next_up = RowState::dependent(overlay, on);
+                if overlay {
+                    assert_eq!(opacity, RowState::Active);
+                    assert_eq!(controls, RowState::toggle(on));
+                    assert_eq!(next_up, RowState::toggle(on));
+                } else {
+                    assert_eq!(opacity, RowState::Blocked);
+                    assert_eq!(controls, RowState::Blocked);
+                    assert_eq!(next_up, RowState::Blocked);
+                }
+            }
+        }
+        assert_eq!(RowState::dependent(false, true), RowState::Blocked);
+        assert_eq!(RowState::dependent(true, true), RowState::Active);
+        assert_eq!(RowState::dependent(true, false), RowState::Off);
+        assert_eq!(RowState::dependent(false, false), RowState::Blocked);
+    }
+
+    #[test]
+    fn discord_row_icon_uses_the_shared_state_helper() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |_ui| {
+                let surface = card_surface();
+                let off = setting_icon_color(surface, RowState::toggle(false), 0.0);
+                let on = setting_icon_color(surface, RowState::toggle(true), 0.0);
+                assert_eq!(off, theme::dimmed_on(surface));
+                assert_eq!(on, theme::icon_accent(surface));
+                assert!(theme::contrast(on, surface) >= theme::ICON_CONTRAST);
+                assert!(theme::contrast(off, surface) >= theme::DIMMED_CONTRAST);
+            });
+        });
+    }
+
+    #[test]
+    fn no_settings_row_chooses_an_icon_color_outside_the_state_helper() {
+        let source = include_str!("ui.rs");
+        let rows = source.split_once("\nmod tests {").expect("test module").0;
+        let (before, rest) = rows.split_once("impl RowState {").expect("RowState helper");
+        let (_helper, after) = rest.split_once("\n}\n").expect("RowState helper end");
+        let call_sites = format!("{before}{after}");
+        assert!(
+            !call_sites.contains("theme::icon_accent("),
+            "Settings icons must derive their color from RowState, not icon_accent directly"
+        );
+        assert!(
+            !call_sites.contains("SettingIcon"),
+            "Settings rows must not carry an icon color override"
+        );
+        for helper in ["fn toggle_row(", "fn slider_row(", "fn setting_row(", "fn hotkey_row("] {
+            assert!(rows.contains(helper), "Settings row helper missing: {helper}");
+        }
     }
 
     #[test]
@@ -9509,10 +9607,13 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
                 let controls = [
-                    SettingControl::Toggle { on: true, enabled: true },
+                    SettingControl::Toggle {
+                        on: true,
+                        state: RowState::Active,
+                    },
                     SettingControl::Value {
                         text: "Circle",
-                        enabled: true,
+                        state: RowState::Active,
                     },
                 ];
                 for scale in crate::scale::RELATIVE {
@@ -9529,7 +9630,7 @@ mod tests {
                     }
                     let slider = slider_row_height(ui, scale, 640.0, "Opacity", Some("Adjust the transparency of the floating player."));
                     assert!(slider >= SETTING_ROW_MIN * scale - 0.01, "row collapsed at {scale}: {slider:.1}");
-                    let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0);
+                    let (title, note) = hotkey_row_galleys(ui, "Play / Pause", "In use by another app", 640.0, RowState::Active);
                     let hotkey = settings_line_height(scale, title.size().y, note.expect("note galley").size().y, true);
                     let notice = notice_galley(ui, "Overlay is not available here", 560.0);
                     let notice_height = settings_line_height(scale, notice.size().y, 0.0, false);
@@ -9553,7 +9654,7 @@ mod tests {
                     for width in [640.0_f32, 420.0, 260.0] {
                         let control = SettingControl::Value {
                             text: &scale_label,
-                            enabled: true,
+                            state: RowState::Active,
                         };
                         let (title, description) = setting_row_galleys(
                             ui,
