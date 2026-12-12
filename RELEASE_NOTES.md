@@ -1,4 +1,5 @@
 - Settings rows now dim their icon, title and control when a setting is off or unavailable, and keep the explanation for an unavailable setting fully readable.
+- The floating player cover option now sits with the other overlay settings.
 - Settings icons now take their color from the app's accent, including the song's colors, while staying readable on every background.
 - Settings rows now use one consistent text style and wrap their descriptions, including at 75% zoom.
 - Settings cards now fit their contents at every text size, with hotkey and overlay descriptions that no longer overlap or get cut off.

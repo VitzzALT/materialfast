@@ -2401,6 +2401,7 @@ mod tests {
             ..Saved::default()
         };
         let text = serde_json::to_string(&saved).unwrap();
+        assert!(text.contains("\"overlay_cover\":false"), "the saved key must stay overlay_cover");
         let restored: Saved = serde_json::from_str(&text).unwrap();
         assert!(!restored.dynamic_colors);
         assert!(!restored.spectrum_visible);

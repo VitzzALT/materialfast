@@ -4383,6 +4383,17 @@ fn overlay_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         ) {
             out.push(Action::OverlayNextUp(!app.saved.overlay_next_up));
         }
+        if toggle_row(
+            ui,
+            app,
+            icon::PICTURE_IN_PICTURE,
+            "Cover in floating player",
+            Some("Mostra a capa no player flutuante."),
+            app.saved.overlay_cover,
+            RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_cover),
+        ) {
+            out.push(Action::OverlayCover(!app.saved.overlay_cover));
+        }
     });
     let reset_at = pos2(card.right() - 10.0, card.top() - 15.0);
     if app.saved.overlay_position.is_some() && text_button(ui, reset_at, Id::new("overlay-reset"), "Reset position").clicked() {
@@ -4488,17 +4499,6 @@ fn appearance_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             RowState::toggle(app.saved.album_artwork),
         ) {
             out.push(Action::AlbumArtwork(!app.saved.album_artwork));
-        }
-        if toggle_row(
-            ui,
-            app,
-            icon::PICTURE_IN_PICTURE,
-            "Cover in floating player",
-            Some("Mostra a capa no player flutuante."),
-            app.saved.overlay_cover,
-            RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_cover),
-        ) {
-            out.push(Action::OverlayCover(!app.saved.overlay_cover));
         }
         if toggle_row(
             ui,
@@ -9404,15 +9404,29 @@ mod tests {
     fn appearance_rows_fit_inside_their_card() {
         let rows = [
             ("Cover shape", Some("Escolhe o formato da capa do álbum.")),
-            ("Visualizer position", Some("Escolhe onde as barras aparecem.")),
+            (
+                "Visualizer position",
+                Some("Define onde o visualizador aparece: em cima ou embaixo da fila."),
+            ),
             (
                 "Dynamic Material You",
                 Some("Adapta as cores do app ao seu sistema e à capa da música."),
             ),
-            ("Spectrum visualizer", None),
+            ("Spectrum visualizer", Some("Mostra barras animadas que reagem à música.")),
+            ("Vinyl record", Some("Mostra um disco de vinil atrás da capa no player.")),
+            ("Vinyl rotation", Some("Gira o disco enquanto a música toca.")),
+            ("Album artwork", Some("Mostra a capa do álbum no player e na fila.")),
+            ("Minilyrics", Some("Mostra a linha atual da letra no player.")),
+            (
+                "Minilyrics position",
+                Some("Escolhe onde a miniletra aparece: no palco ou na fila."),
+            ),
+            ("UI Scale", Some("Additional zoom on top of system scaling.")),
         ];
+        assert_eq!(rows.len(), 10, "Appearance keeps its remaining ten rows");
         for scale in crate::scale::RELATIVE {
             let (card, drawn, expected) = card_measurement(scale, 640.0, &rows, 0);
+            assert_eq!(drawn.len(), rows.len());
             assert_card_fits(card, &drawn, expected, &format!("appearance scale {scale}"));
         }
     }
@@ -9448,7 +9462,7 @@ mod tests {
     }
 
     #[test]
-    fn overlay_card_fits_four_rows_without_clipping() {
+    fn overlay_card_fits_five_rows_without_clipping() {
         let rows = [
             ("Enable overlay", Some("Show a small floating player on top of other windows.")),
             (
@@ -9460,13 +9474,41 @@ mod tests {
                 Some("Display play, previous, and next buttons on the overlay."),
             ),
             ("Show next up", Some("Show the next song in the queue on the overlay.")),
+            ("Cover in floating player", Some("Mostra a capa no player flutuante.")),
         ];
         for scale in crate::scale::RELATIVE {
             for width in [640.0, 420.0] {
                 let (card, drawn, expected) = card_measurement(scale, width, &rows, 0);
-                assert_eq!(drawn.len(), 4);
+                assert_eq!(drawn.len(), 5);
                 assert_card_fits(card, &drawn, expected, &format!("overlay {width} scale {scale}"));
             }
+        }
+    }
+
+    #[test]
+    fn the_overlay_cover_row_lives_in_the_overlay_section_after_next_up() {
+        let source = include_str!("ui.rs");
+        let code = source.split_once("\nmod tests {").expect("test module").0;
+        let overlay = code
+            .split_once("fn overlay_section(")
+            .and_then(|(_, rest)| rest.split_once("\nfn appearance_section("))
+            .map(|(body, _)| body)
+            .expect("overlay section");
+        let appearance = code
+            .split_once("fn appearance_section(")
+            .and_then(|(_, rest)| rest.split_once("\nfn spectrum_position_name("))
+            .map(|(body, _)| body)
+            .expect("appearance section");
+        assert!(!appearance.contains("\"Cover in floating player\""));
+        let next_up = overlay.find("\"Show next up\"").expect("show next up row");
+        let cover = overlay.find("\"Cover in floating player\"").expect("cover row");
+        assert!(next_up < cover, "the cover row must come after Show next up");
+        for binding in [
+            "app.saved.overlay_cover",
+            "RowState::dependent(Prerequisite::Overlay, app.saved.overlay, app.saved.overlay_cover)",
+            "Action::OverlayCover(!app.saved.overlay_cover)",
+        ] {
+            assert!(overlay.contains(binding), "the cover row must keep {binding}");
         }
     }
 
