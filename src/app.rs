@@ -320,6 +320,35 @@ pub struct SignIn {
     pub browsers: Vec<auth::Installed>,
     pub chosen: usize,
     pub picking: bool,
+    pub confirm: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BrowserStep {
+    Choose,
+    Warn,
+    Launch,
+}
+
+fn browser_step(browsers: usize, chosen_closes_by_itself: bool) -> BrowserStep {
+    if browsers > 1 {
+        BrowserStep::Choose
+    } else if browsers == 1 && !chosen_closes_by_itself {
+        BrowserStep::Warn
+    } else {
+        BrowserStep::Launch
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WarningAnswer {
+    Cancel,
+    Continue,
+}
+
+fn answer_warning(sign_in: &mut SignIn, answer: WarningAnswer) -> bool {
+    let pending = std::mem::take(&mut sign_in.confirm);
+    pending && answer == WarningAnswer::Continue
 }
 
 impl Default for Saved {
@@ -467,6 +496,8 @@ pub enum Action {
     OpenSignIn,
     CloseSignIn,
     BrowserSignIn,
+    ConfirmBrowserSignIn,
+    CancelBrowserSignIn,
     CookieSignIn,
     PickBrowser(usize),
     ClosePicker,
@@ -989,6 +1020,9 @@ impl App {
     }
 
     fn launch_browser_sign_in(&mut self) {
+        if let Some(sign_in) = &mut self.sign_in {
+            sign_in.confirm = false;
+        }
         self.cancel_sign_in.store(true, Relaxed);
         self.cancel_sign_in = Arc::default();
         let cancel = self.cancel_sign_in.clone();
@@ -996,9 +1030,12 @@ impl App {
             .sign_in
             .as_ref()
             .and_then(|sign_in| sign_in.browsers.get(sign_in.chosen).cloned());
-        self.start_sign_in("Finish signing in in the browser window. It closes by itself.", move || {
-            auth::browser_sign_in(&cancel, &browser.ok_or(auth::NO_BROWSER)?)
-        });
+        let status = if browser.as_ref().is_some_and(|browser| !browser.closes_by_itself()) {
+            "Finish signing in in the browser window, then close it."
+        } else {
+            "Finish signing in in the browser window. It closes by itself."
+        };
+        self.start_sign_in(status, move || auth::browser_sign_in(&cancel, &browser.ok_or(auth::NO_BROWSER)?));
     }
 
     fn sign_out(&mut self) {
@@ -1705,13 +1742,20 @@ impl App {
                 });
             }
             Action::PickBrowser(at) => {
-                if let Some(sign_in) = &mut self.sign_in
-                    && let Some(browser) = sign_in.browsers.get(at)
-                {
-                    sign_in.chosen = at;
-                    sign_in.picking = false;
-                    self.saved.browser = browser.name.to_owned();
-                    self.launch_browser_sign_in();
+                let picked = self.sign_in.as_ref().and_then(|sign_in| {
+                    let browser = sign_in.browsers.get(at)?;
+                    Some((browser.name, browser.asks_to_close_window()))
+                });
+                if let Some((name, warn)) = picked {
+                    if let Some(sign_in) = &mut self.sign_in {
+                        sign_in.chosen = at;
+                        sign_in.picking = false;
+                        sign_in.confirm = warn;
+                    }
+                    self.saved.browser = name.to_owned();
+                    if !warn {
+                        self.launch_browser_sign_in();
+                    }
                 }
             }
             Action::ClosePicker => {
@@ -1723,10 +1767,45 @@ impl App {
                 self.cancel_sign_in.store(true, Relaxed);
                 self.sign_in = None;
             }
-            Action::BrowserSignIn => match &mut self.sign_in {
-                Some(sign_in) if sign_in.browsers.len() > 1 => sign_in.picking = true,
-                _ => self.launch_browser_sign_in(),
-            },
+            Action::BrowserSignIn => {
+                let step = self
+                    .sign_in
+                    .as_ref()
+                    .map(|sign_in| {
+                        browser_step(
+                            sign_in.browsers.len(),
+                            sign_in.browsers.get(sign_in.chosen).is_some_and(auth::Installed::closes_by_itself),
+                        )
+                    })
+                    .unwrap_or(BrowserStep::Launch);
+                match step {
+                    BrowserStep::Choose => {
+                        if let Some(sign_in) = &mut self.sign_in {
+                            sign_in.picking = true;
+                        }
+                    }
+                    BrowserStep::Warn => {
+                        if let Some(sign_in) = &mut self.sign_in {
+                            sign_in.confirm = true;
+                        }
+                    }
+                    BrowserStep::Launch => self.launch_browser_sign_in(),
+                }
+            }
+            Action::ConfirmBrowserSignIn => {
+                let go = self
+                    .sign_in
+                    .as_mut()
+                    .is_some_and(|sign_in| answer_warning(sign_in, WarningAnswer::Continue));
+                if go {
+                    self.launch_browser_sign_in();
+                }
+            }
+            Action::CancelBrowserSignIn => {
+                if let Some(sign_in) = &mut self.sign_in {
+                    answer_warning(sign_in, WarningAnswer::Cancel);
+                }
+            }
             Action::CookieSignIn => {
                 let pasted = self.sign_in.as_ref().map(|sign_in| sign_in.cookie.clone()).unwrap_or_default();
                 self.start_sign_in("Checking with YouTube.", move || auth::clean_cookie(&pasted));
@@ -2226,6 +2305,36 @@ fn release_notes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_firefox_asks_before_signing_in() {
+        assert_eq!(browser_step(2, true), BrowserStep::Choose);
+        assert_eq!(browser_step(2, false), BrowserStep::Choose);
+        assert_eq!(browser_step(1, true), BrowserStep::Launch);
+        assert_eq!(browser_step(1, false), BrowserStep::Warn);
+        assert_eq!(browser_step(0, false), BrowserStep::Launch);
+    }
+
+    #[test]
+    fn cancelling_the_warning_does_not_start_the_sign_in_and_confirming_keeps_the_same_flow() {
+        let mut sign_in = SignIn {
+            confirm: true,
+            ..SignIn::default()
+        };
+        assert!(!answer_warning(&mut sign_in, WarningAnswer::Cancel));
+        assert!(!sign_in.confirm);
+        assert!(!sign_in.busy);
+
+        let mut sign_in = SignIn {
+            confirm: true,
+            ..SignIn::default()
+        };
+        assert!(answer_warning(&mut sign_in, WarningAnswer::Continue));
+        assert!(!sign_in.confirm);
+
+        let mut sign_in = SignIn::default();
+        assert!(!answer_warning(&mut sign_in, WarningAnswer::Continue));
+    }
 
     #[test]
     fn a_too_small_window_only_asks_for_its_size_once() {

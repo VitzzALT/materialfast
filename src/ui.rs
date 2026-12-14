@@ -7039,7 +7039,7 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.add_space(12.0);
             paragraph(
                 ui,
-                "Opens a separate Chrome, Edge, Brave, Firefox or a similar browser window. Sign in to Google there and it closes by itself.",
+                "Opens a separate Chrome, Edge, Brave, Firefox or a similar browser window. Sign in to Google there; the app continues when that window closes.",
                 sans(13.0),
                 theme::muted(),
                 3,
@@ -7109,6 +7109,65 @@ fn sign_in_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
         out.push(Action::CloseSignIn);
     }
     browser_picker(app, ctx, out);
+    close_window_warning(app, ctx, out);
+}
+
+fn close_window_warning(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    let Some(sign_in) = app.sign_in.as_ref().filter(|sign_in| sign_in.confirm) else {
+        return;
+    };
+    let name = sign_in.browsers.get(sign_in.chosen).map_or("Firefox", |browser| browser.name);
+    let frame = Frame::new()
+        .fill(rgb(0x15161A))
+        .stroke(Stroke::new(1.0_f32, veil(0.08)))
+        .corner_radius(18)
+        .inner_margin(Margin::same(28));
+    let modal = egui::Modal::new(Id::new("close-window-warning"))
+        .frame(frame)
+        .backdrop_color(shade(0.5))
+        .show(ctx, |ui| {
+            ui.set_width(380.0);
+            let width = ui.available_width();
+            let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+            ui.painter().text(
+                head.left_center(),
+                Align2::LEFT_CENTER,
+                "Before you continue",
+                display(30.0),
+                theme::text(),
+            );
+            ui.add_space(14.0);
+            paragraph(ui, "1.  Sign in to your Google account as usual.", sans(13.5), theme::muted(), 3);
+            ui.add_space(6.0);
+            paragraph(
+                ui,
+                &format!("2.  When you finish, close the entire {name} window."),
+                sans(13.5),
+                theme::muted(),
+                3,
+            );
+            ui.add_space(6.0);
+            paragraph(ui, "3.  Wait while Materialfast reads your session.", sans(13.5), theme::muted(), 3);
+            ui.add_space(14.0);
+            paragraph(ui, "Keep Materialfast open until it finishes.", sans(13.0), theme::faint(), 3);
+            ui.add_space(20.0);
+            let (actions, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+            let cancel = pill(ui, actions.min, Id::new("close-window-cancel"), icon::X, "Cancel", false);
+            let proceed = pill(
+                ui,
+                pos2(cancel.rect.right() + 10.0, actions.top()),
+                Id::new("close-window-continue"),
+                icon::CHECK,
+                "Continue",
+                true,
+            );
+            (cancel.clicked(), proceed.clicked())
+        });
+    if modal.inner.1 {
+        out.push(Action::ConfirmBrowserSignIn);
+    } else if modal.inner.0 || modal.should_close() {
+        out.push(Action::CancelBrowserSignIn);
+    }
 }
 
 fn browser_picker(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {

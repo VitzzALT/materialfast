@@ -114,7 +114,7 @@ gh attestation verify tubefast-windows-x64.zip --repo yigitbozyaka/tubefast
 
 Everything except your personal feed and your playlists works without an account. To sign in, click **Sign in** at the bottom of the sidebar and pick one of two ways:
 
-- **Continue in browser** opens a supported Chromium- or Firefox-based browser window. Sign in to Google there and the window closes by itself.
+- **Continue in browser** opens a supported Chromium- or Firefox-based browser window. Sign in to Google there. Chromium browsers close by themselves; with Firefox, close the whole browser window so the app can read the session.
 - **Paste your cookie** if the browser window is refused by Google. The dialog lists the three steps.
 
 If your Google account has more than one channel, such as a brand channel, the account row at the bottom of the sidebar reads **Switch channel** and picks which one Materialfast uses. The choice is kept for next time.

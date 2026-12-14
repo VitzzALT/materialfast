@@ -1,3 +1,4 @@
+- Signing in with Firefox now gets past Google's "This browser or app may not be secure" message: the app first explains the steps, then you sign in, close the whole browser window and the app reads the session.
 - Settings rows now dim their icon, title and control when a setting is off or unavailable, and keep the explanation for an unavailable setting fully readable.
 - The floating player cover option now sits with the other overlay settings.
 - Settings icons now take their color from the app's accent, including the song's colors, while staying readable on every background.
