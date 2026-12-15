@@ -1242,23 +1242,26 @@ mod tests {
         }
     }
 
-    fn parsed_palette(
-        surface: &str,
-        lowest: &str,
-        high: &str,
-        highest: &str,
-        on: &str,
-        variant: &str,
-        outline: &str,
-        primary: &str,
+    struct PaletteSpec {
+        surface: &'static str,
+        lowest: &'static str,
+        high: &'static str,
+        highest: &'static str,
+        on: &'static str,
+        variant: &'static str,
+        outline: &'static str,
+        primary: &'static str,
         dark: bool,
-    ) -> Palette {
+    }
+
+    fn parsed_palette(spec: PaletteSpec) -> Palette {
         let scheme = format!(
-            "{{\"surface\":\"{surface}\",\"surfaceContainerLowest\":\"{lowest}\",\"surfaceContainerHigh\":\"{high}\",\
-             \"surfaceContainerHighest\":\"{highest}\",\"onSurface\":\"{on}\",\"onSurfaceVariant\":\"{variant}\",\
-             \"outline\":\"{outline}\",\"primary\":\"{primary}\",\"onPrimary\":\"{on}\"}}"
+            "{{\"surface\":\"{}\",\"surfaceContainerLowest\":\"{}\",\"surfaceContainerHigh\":\"{}\",\
+             \"surfaceContainerHighest\":\"{}\",\"onSurface\":\"{}\",\"onSurfaceVariant\":\"{}\",\
+             \"outline\":\"{}\",\"primary\":\"{}\",\"onPrimary\":\"{}\"}}",
+            spec.surface, spec.lowest, spec.high, spec.highest, spec.on, spec.variant, spec.outline, spec.primary, spec.on
         );
-        let json = format!("{{\"dark\":{scheme},\"light\":{scheme},\"is_dark\":{dark}}}");
+        let json = format!("{{\"dark\":{scheme},\"light\":{scheme},\"is_dark\":{}}}", spec.dark);
         parse(&json).expect("complete test palette")
     }
 
@@ -1267,15 +1270,31 @@ mod tests {
             ("original-dark", Palette::ORIGINAL),
             (
                 "matugen-light",
-                parsed_palette(
-                    "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
-                ),
+                parsed_palette(PaletteSpec {
+                    surface: "#FDF7F2",
+                    lowest: "#FFFFFF",
+                    high: "#ECE1DA",
+                    highest: "#E6DAD2",
+                    on: "#1F1B19",
+                    variant: "#4A403B",
+                    outline: "#776C66",
+                    primary: "#7A4F31",
+                    dark: false,
+                }),
             ),
             (
                 "matugen-dark-blue",
-                parsed_palette(
-                    "#111827", "#080B12", "#1F2937", "#283341", "#E5E7EB", "#9CA3AF", "#6B7280", "#8AB4F8", true,
-                ),
+                parsed_palette(PaletteSpec {
+                    surface: "#111827",
+                    lowest: "#080B12",
+                    high: "#1F2937",
+                    highest: "#283341",
+                    on: "#E5E7EB",
+                    variant: "#9CA3AF",
+                    outline: "#6B7280",
+                    primary: "#8AB4F8",
+                    dark: true,
+                }),
             ),
             ("windows-orange", windows_palette((0xF4, 0x62, 0x3F))),
             ("windows-violet", windows_palette((0x67, 0x50, 0xA4))),
@@ -1344,9 +1363,17 @@ mod tests {
     }
 
     fn icon_palettes(accent: Color32) -> [(&'static str, Palette); 2] {
-        let light = parsed_palette(
-            "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
-        );
+        let light = parsed_palette(PaletteSpec {
+            surface: "#FDF7F2",
+            lowest: "#FFFFFF",
+            high: "#ECE1DA",
+            highest: "#E6DAD2",
+            on: "#1F1B19",
+            variant: "#4A403B",
+            outline: "#776C66",
+            primary: "#7A4F31",
+            dark: false,
+        });
         [
             (
                 "dark",
@@ -1453,9 +1480,17 @@ mod tests {
 
     #[test]
     fn row_states_keep_minimum_contrast_with_and_without_cover_tint() {
-        let light = parsed_palette(
-            "#FDF7F2", "#FFFFFF", "#ECE1DA", "#E6DAD2", "#1F1B19", "#4A403B", "#776C66", "#7A4F31", false,
-        );
+        let light = parsed_palette(PaletteSpec {
+            surface: "#FDF7F2",
+            lowest: "#FFFFFF",
+            high: "#ECE1DA",
+            highest: "#E6DAD2",
+            on: "#1F1B19",
+            variant: "#4A403B",
+            outline: "#776C66",
+            primary: "#7A4F31",
+            dark: false,
+        });
         let bases = [("dark", Palette::ORIGINAL), ("light", light)];
         let tints = [
             ("wallpaper", None),

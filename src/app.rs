@@ -4,8 +4,8 @@ use crate::discord::{Discord, Headline};
 use crate::expressive;
 use crate::hotkeys::{self, Combo, Command, Hotkeys};
 use crate::library::{
-    self, Catalog, DropTarget, Folder, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarEntry, SidebarLayout, SidebarMode,
-    SidebarSlot, usable_sidebar_width,
+    self, Catalog, DropTarget, ItemKind, LibrarySort, LibraryTab, LibraryView, SidebarLayout, SidebarMode, SidebarSlot,
+    usable_sidebar_width,
 };
 use crate::media::Media;
 use crate::playback::{self, Playback, Replaced, Signal};
@@ -477,7 +477,6 @@ pub enum Action {
         name: String,
         color: crate::library::FolderColor,
     },
-    SetFolderColor(String, crate::library::FolderColor),
     DeleteFolder(String),
     AddToFolder(String, Item),
     RemoveFromFolder(String, String),
@@ -507,15 +506,9 @@ pub enum Action {
     SwitchAccount(Account),
     Undo,
     GetUpdate,
-    BetaUpdates(bool),
-    StayOnBeta,
-    LeaveBeta,
     OpenRelease,
     OpenNotes,
     CloseNotes,
-    OpenDevNews,
-    CloseDevNews,
-    RefreshDevNews,
     #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     Pause(bool),
     Move(usize, usize),
@@ -580,60 +573,9 @@ pub struct TagEditor {
     pub focus: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum NewsSource {
-    Tubefast,
-    Materialfast,
-}
-
-impl NewsSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Tubefast => "TubeFast (upstream)",
-            Self::Materialfast => "Nimbo",
-        }
-    }
-
-    pub fn repo(self) -> &'static str {
-        match self {
-            Self::Tubefast => "yigitbozyaka/tubefast",
-            Self::Materialfast => "VitzzALT/materialfast",
-        }
-    }
-
-    pub fn releases_api(self) -> String {
-        format!("https://api.github.com/repos/{}/releases?per_page=10", self.repo())
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DevNewsItem {
-    pub source: NewsSource,
-    pub title: String,
-    pub published_at: String,
-    pub summary: String,
-    pub url: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct DevNewsFeed {
-    pub items: Vec<DevNewsItem>,
-    pub error: Option<String>,
-    pub loading: bool,
-    pub fetched: bool,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct DevNewsState {
-    pub open: bool,
-    pub tubefast: DevNewsFeed,
-    pub materialfast: DevNewsFeed,
-}
-
 enum Event {
     Page(Route, Result<Box<Page>, String>),
     Part(u64, usize, Vec<Section>),
-    FullSection(Route, usize, Target, Vec<Item>),
     SignedIn(Result<(Account, String), String>),
     AccountRestored(String, Result<Account, String>),
     Library(LibraryParts),
@@ -645,7 +587,6 @@ enum Event {
     Updated(Result<PathBuf, String>),
     Lyrics(String, Result<Option<Lyrics>, String>),
     Translation(String, String, Result<Vec<Option<String>>, crate::translate::Failure>),
-    DeveloperNews(NewsSource, Result<Vec<DevNewsItem>, String>),
     Discord(bool),
     Pressed(Action),
 }
@@ -719,7 +660,6 @@ pub struct App {
     pub notice: Option<Notice>,
     pub update: Option<String>,
     pub updating: bool,
-    pub beta_supported: bool,
     pub discord_linked: Option<bool>,
     pub hotkey_taken: Vec<Command>,
     pub recording: Option<Command>,
@@ -730,7 +670,6 @@ pub struct App {
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
     pub notes_open: bool,
-    pub dev_news: DevNewsState,
     restart: Option<PathBuf>,
     #[cfg(all(unix, not(target_os = "macos")))]
     parking: bool,
@@ -857,7 +796,6 @@ impl App {
             notice: None,
             update: None,
             updating: false,
-            beta_supported: false,
             discord_linked: None,
             hotkey_taken: Vec::new(),
             recording: None,
@@ -868,7 +806,6 @@ impl App {
             layer_overlay: std::cell::OnceCell::new(),
             notes: release_notes(RELEASE_NOTES),
             notes_open: fresh_version,
-            dev_news: DevNewsState::default(),
             restart: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             parking: false,
@@ -1146,17 +1083,6 @@ impl App {
         self.catalog = Arc::new(Catalog::with_cache(&self.saved.pinned, &self.library, &cached));
     }
 
-    fn settle_section(&mut self, route: Route, at: usize, target: Target, items: Vec<Item>) {
-        let Some(Load::Ready(page)) = self.pages.get_mut(&route) else {
-            return;
-        };
-        if let Some(section) = page.sections.get_mut(at) {
-            if section.all.as_ref() == Some(&target) {
-                section.items = items;
-            }
-        }
-    }
-
     fn home_page(&self, partial: bool) -> Page {
         let mut sections: Vec<Section> = self.home_parts.iter().flat_map(|(_, sections)| sections.iter().cloned()).collect();
         if let Some(at) = sections.iter().position(|section| section.title == QUICK_PICKS) {
@@ -1380,7 +1306,6 @@ impl App {
                         .reconcile(&self.saved.pinned, &self.library, &self.library_loaded);
                     self.rebuild_catalog();
                 }
-                Event::FullSection(route, at, target, items) => self.settle_section(route, at, target, items),
                 Event::Translation(video_id, target, found) => {
                     let lines = match found {
                         Ok(lines) => lines,
@@ -1396,10 +1321,10 @@ impl App {
                         }
                     };
                     self.translations.insert((video_id.clone(), target.clone()), lines.clone());
-                    if self.translations.len() > 30 {
-                        if let Some(oldest) = self.translations.keys().next().cloned() {
-                            self.translations.remove(&oldest);
-                        }
+                    if self.translations.len() > 30
+                        && let Some(oldest) = self.translations.keys().next().cloned()
+                    {
+                        self.translations.remove(&oldest);
                     }
                     if self
                         .translation
@@ -1409,7 +1334,6 @@ impl App {
                         self.translation = Some((video_id, target, Translation::Ready(lines)));
                     }
                 }
-                Event::DeveloperNews(_, _) => {}
                 Event::Accounts(accounts) if self.yt.signed_in() => self.accounts = accounts,
                 Event::Accounts(_) => {}
                 Event::Liked(items) if self.yt.signed_in() => {
@@ -1908,9 +1832,6 @@ impl App {
             }
             Action::OpenNotes => self.notes_open = true,
             Action::CloseNotes => self.notes_open = false,
-            Action::OpenDevNews => {}
-            Action::CloseDevNews => self.dev_news.open = false,
-            Action::RefreshDevNews => {}
             Action::Move(from, gap) => playback.reorder(from, gap),
             Action::Expand(open) => self.expanded = open && self.saved.current.is_some(),
             Action::RomanizeLyrics(romanized) => self.saved.lyrics_romanized = romanized,
@@ -1977,7 +1898,7 @@ impl App {
             Action::SidebarFilterChanged(filter) => self.sidebar_filter = filter,
             Action::SidebarReorder(slot, target) => {
                 let catalog = self.catalog();
-                let _ = self.saved.sidebar.reorder(&slot, target, catalog.as_ref());
+                self.saved.sidebar.reorder(&slot, target, catalog.as_ref());
             }
             Action::SidebarMoveStep(slot, delta) => {
                 let catalog = self.catalog();
@@ -2014,7 +1935,6 @@ impl App {
                 }
                 self.folder_editor = None;
             }
-            Action::SetFolderColor(id, color) => self.saved.sidebar.set_folder_color(&id, color),
             Action::DeleteFolder(id) => {
                 self.saved.sidebar.delete_folder(&id);
                 self.rebuild_catalog();
@@ -2062,12 +1982,6 @@ impl App {
                         Err(reason) => self.offer(reason, None, NOTICE_TIME),
                     }
                 }
-            }
-            Action::BetaUpdates(enabled) => self.saved.beta_updates = enabled,
-            Action::StayOnBeta => self.saved.beta_stay = true,
-            Action::LeaveBeta => {
-                self.saved.beta_updates = false;
-                self.saved.beta_stay = false;
             }
         }
     }

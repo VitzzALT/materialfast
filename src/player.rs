@@ -500,8 +500,7 @@ fn resolve(yt: &ytm::Client, urls: &Urls, video_id: &str) -> Result<ytm::Stream,
         return Ok(stream.clone());
     }
     let stream = yt
-        .stream_if_current(video_id, || true)
-        .map_err(|error| error)?
+        .stream_if_current(video_id, || true)?
         .ok_or_else(|| ytm::StreamError::from("Stream resolution was cancelled".to_owned()))?;
     let mut urls = urls.lock().unwrap();
     if urls.len() >= URL_CACHE_ENTRIES {

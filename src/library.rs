@@ -45,10 +45,6 @@ impl FolderColor {
             Self::Legacy(_) => None,
         }
     }
-
-    pub fn is_legacy(&self) -> bool {
-        matches!(self, Self::Legacy(_))
-    }
 }
 
 pub fn normalize_hex(input: &str) -> Option<String> {
@@ -448,10 +444,6 @@ pub fn merge_library(previous: &[Item], fetched: LibraryParts) -> Vec<Item> {
 }
 
 impl SidebarLayout {
-    pub fn migrate(&mut self, pinned: &[Item], returning_user: bool) {
-        self.migrate_with_library_order(pinned, returning_user, &[]);
-    }
-
     /// Migrate 0.11.0 sidebar state. `library_order` is the legacy Saved.library_order
     /// (Vec<String> of browse IDs). It is applied only once, preserves first-seen order,
     /// ignores empty/unknown/duplicate IDs, and appends any remaining known items in their
@@ -679,10 +671,6 @@ impl SidebarLayout {
                 FolderColor::Hex(hex) => FolderColor::from_hex(&hex).unwrap_or_else(|| folder.color.clone()),
             };
         }
-    }
-
-    pub fn set_folder_color_legacy(&mut self, folder_id: &str, color: u8) {
-        self.set_folder_color(folder_id, FolderColor::legacy(color));
     }
 
     pub fn toggle_folder_open(&mut self, folder_id: &str) {
@@ -1130,14 +1118,14 @@ mod tests {
     fn migrates_existing_pinned_items_once() {
         let mut layout = SidebarLayout::default();
         let saved = vec![item("VL1", "Mix", "Playlist", false), item("MPREb_1", "LP", "Album", false)];
-        layout.migrate(&saved, false);
+        layout.migrate_with_library_order(&saved, false, &[]);
         assert!(layout.migrated);
         assert_eq!(
             layout.entries,
             [SidebarEntry::Item("VL1".into()), SidebarEntry::Item("MPREb_1".into())]
         );
         layout.unpin_item("VL1");
-        layout.migrate(&saved, false);
+        layout.migrate_with_library_order(&saved, false, &[]);
         assert_eq!(layout.entries, [SidebarEntry::Item("MPREb_1".into())]);
     }
 
@@ -1253,7 +1241,7 @@ mod tests {
     #[test]
     fn a_returning_user_with_no_pins_keeps_seeing_the_whole_library() {
         let mut layout = SidebarLayout::default();
-        layout.migrate(&[], true);
+        layout.migrate_with_library_order(&[], true, &[]);
         assert_eq!(layout.mode, SidebarMode::All);
         assert!(layout.migrated);
         let items = five_items();
@@ -1264,7 +1252,7 @@ mod tests {
     #[test]
     fn a_new_user_starts_with_an_empty_whitelist() {
         let mut layout = SidebarLayout::default();
-        layout.migrate(&[], false);
+        layout.migrate_with_library_order(&[], false, &[]);
         assert_eq!(layout.mode, SidebarMode::Pinned);
         assert!(layout.visible_slots(&catalog_of(&five_items()), "", None).is_empty());
     }
@@ -1272,9 +1260,9 @@ mod tests {
     #[test]
     fn migration_does_not_override_a_choice_made_after_it() {
         let mut layout = SidebarLayout::default();
-        layout.migrate(&[], true);
+        layout.migrate_with_library_order(&[], true, &[]);
         layout.mode = SidebarMode::Pinned;
-        layout.migrate(&[], true);
+        layout.migrate_with_library_order(&[], true, &[]);
         assert_eq!(layout.mode, SidebarMode::Pinned);
     }
 

@@ -297,9 +297,9 @@ fn slider_control_colors(state: RowState) -> (Color32, Color32) {
 /// while focused. Hover is handled by the subtle row veil, not by the stroke.
 fn deepl_field_stroke(focused: bool) -> Stroke {
     if focused {
-        Stroke::new(1.5, theme::primary())
+        Stroke::new(1.5_f32, theme::primary())
     } else {
-        Stroke::new(1.0, theme::glass_stroke())
+        Stroke::new(1.0_f32, theme::glass_stroke())
     }
 }
 
@@ -1991,17 +1991,6 @@ fn centered_galley(ui: &Ui, rect: Rect, galley: Arc<Galley>, color: Color32) {
     ui.painter().galley_with_override_text_color(origin, galley, color);
 }
 
-fn panel_toggle(ui: &Ui, rect: Rect, id: Id, symbol: &str, hint: &str) -> Response {
-    let response = ui.interact(rect, id, Sense::click());
-    let hover = hover_of(ui, &response);
-    ui.painter()
-        .rect_filled(rect, expressive::RADIUS_SM, theme::translucent(theme::glass(), 0.35 * hover));
-    let tone = theme::muted().lerp_to_gamma(theme::text(), hover);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, symbol, glyph(18.0), tone);
-    describe(&response, hint);
-    response.on_hover_text(hint)
-}
-
 fn icon_button(ui: &Ui, rect: Rect, id: Id, symbol: &str, font: FontId, color: Color32, hint: &str) -> Response {
     let response = ui.interact(rect, id, Sense::click());
     let hover = hover_of(ui, &response);
@@ -3654,14 +3643,13 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
         bottom: 56,
     };
     let scrolled = if route == Route::Library {
-        let r = egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_opacity(shown);
                 library_page(app, ui, out);
             });
-        });
-        r
+        })
     } else {
         let mut cx = Cx {
             art: &app.art,
@@ -4998,9 +4986,11 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             app,
             &playlists,
             "tab-playlists",
-            icon::PLAYLIST,
-            "No playlists here",
-            "Save playlists or adjust your filters.",
+            EmptyLibrary {
+                symbol: icon::PLAYLIST,
+                title: "No playlists here",
+                hint: "Save playlists or adjust your filters.",
+            },
             out,
         ),
         LibraryTab::Albums => library_items_or_empty(
@@ -5008,9 +4998,11 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             app,
             &albums,
             "tab-albums",
-            icon::VINYL_RECORD,
-            "No albums here",
-            "Save albums or adjust your filters.",
+            EmptyLibrary {
+                symbol: icon::VINYL_RECORD,
+                title: "No albums here",
+                hint: "Save albums or adjust your filters.",
+            },
             out,
         ),
         LibraryTab::Artists => library_items_or_empty(
@@ -5018,9 +5010,11 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
             app,
             &artists,
             "tab-artists",
-            icon::MICROPHONE_STAGE,
-            "No artists here",
-            "Save artists or adjust your filters.",
+            EmptyLibrary {
+                symbol: icon::MICROPHONE_STAGE,
+                title: "No artists here",
+                hint: "Save artists or adjust your filters.",
+            },
             out,
         ),
         LibraryTab::Liked => {
@@ -5084,18 +5078,15 @@ fn library_page(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>) {
     }
 }
 
-fn library_items_or_empty(
-    ui: &mut Ui,
-    app: &App,
-    items: &[&Item],
-    salt: &str,
-    symbol: &str,
-    title: &str,
-    hint: &str,
-    out: &mut Vec<Action>,
-) {
+struct EmptyLibrary<'a> {
+    symbol: &'a str,
+    title: &'a str,
+    hint: &'a str,
+}
+
+fn library_items_or_empty(ui: &mut Ui, app: &App, items: &[&Item], salt: &str, empty: EmptyLibrary<'_>, out: &mut Vec<Action>) {
     if items.is_empty() {
-        message(ui, symbol, title, hint);
+        message(ui, empty.symbol, empty.title, empty.hint);
     } else {
         library_items_view(ui, app, items, salt, out);
     }
@@ -5140,7 +5131,7 @@ fn library_card(ui: &Ui, app: &App, item: &Item, rect: Rect, id: Id, out: &mut V
         ui.painter().rect_stroke(
             art,
             if item.is_artist { art.width() / 2.0 } else { expressive::RADIUS_LG },
-            Stroke::new(2.0, theme::accent().gamma_multiply(0.45 * hover)),
+            Stroke::new(2.0_f32, theme::accent().gamma_multiply(0.45 * hover)),
             StrokeKind::Inside,
         );
     }
@@ -5276,11 +5267,11 @@ fn library_item_menu(ui: &mut Ui, app: &App, item: &Item, out: &mut Vec<Action>)
             ui.close();
         }
     }
-    if let Some(folder_id) = current_folder {
-        if menu_row(ui, icon::FOLDER_SIMPLE_MINUS, glyph(15.0), theme::muted(), "Remove from folder").clicked() {
-            out.push(Action::RemoveFromFolder(folder_id.to_owned(), item.browse_id.clone()));
-            ui.close();
-        }
+    if let Some(folder_id) = current_folder
+        && menu_row(ui, icon::FOLDER_SIMPLE_MINUS, glyph(15.0), theme::muted(), "Remove from folder").clicked()
+    {
+        out.push(Action::RemoveFromFolder(folder_id.to_owned(), item.browse_id.clone()));
+        ui.close();
     }
     menu_divider(ui);
     if menu_row(ui, icon::TAG, glyph(15.0), theme::muted(), "Edit tags").clicked() {
@@ -5294,85 +5285,85 @@ fn library_item_menu(ui: &mut Ui, app: &App, item: &Item, out: &mut Vec<Action>)
 }
 
 fn library_folders_tab(app: &App, ui: &mut Ui, catalog: &Arc<Catalog>, filter: &str, active_tag: Option<&str>, out: &mut Vec<Action>) {
-    if let Some(folder_id) = app.library_folder.clone() {
-        if let Some(folder) = app.saved.sidebar.folder(&folder_id).cloned() {
-            let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
-            if text_button(ui, pos2(bar.left() + 90.0, bar.center().y), Id::new("folder-back"), "All folders").clicked() {
-                out.push(Action::LibraryFolder(None));
-            }
-            ui.add_space(8.0);
-            let (fhead, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
-            let tint = resolve_folder_color(&folder.color);
-            let badge = Rect::from_min_size(pos2(fhead.left(), fhead.center().y - 24.0), Vec2::splat(48.0));
-            ui.painter().rect_filled(badge, expressive::RADIUS_SM, tint.gamma_multiply(0.16));
-            ui.painter()
-                .text(badge.center(), Align2::CENTER_CENTER, icon::FOLDER_OPEN, solid(24.0), tint);
-            label(
-                ui,
-                pos2(badge.right() + 14.0, fhead.center().y - 8.0),
-                Align2::LEFT_CENTER,
-                &folder.name,
-                bold(22.0),
-                theme::text(),
-                (fhead.width() - 280.0).max(120.0),
-            );
-            label(
-                ui,
-                pos2(badge.right() + 14.0, fhead.center().y + 13.0),
-                Align2::LEFT_CENTER,
-                &format!("{} items", folder.items.len()),
-                sans(13.0),
-                theme::muted(),
-                180.0,
-            );
-            let del = Rect::from_center_size(pos2(fhead.right() - 18.0, fhead.center().y), Vec2::splat(34.0));
-            if icon_button(
-                ui,
-                del,
-                Id::new("folder-del"),
-                icon::TRASH,
-                glyph(16.0),
-                theme::muted(),
-                "Delete folder",
-            )
-            .clicked()
-            {
-                out.push(Action::DeleteFolder(folder.id.clone()));
-            }
-            let edit = Rect::from_center_size(pos2(del.left() - 20.0, fhead.center().y), Vec2::splat(34.0));
-            if icon_button(
-                ui,
-                edit,
-                Id::new("folder-edit"),
-                icon::PENCIL_SIMPLE,
-                glyph(16.0),
-                theme::muted(),
-                "Rename / color",
-            )
-            .clicked()
-            {
-                out.push(Action::OpenFolderEditor(Some(folder.id.clone())));
-            }
-            ui.add_space(12.0);
-            let mut items: Vec<&Item> = folder
-                .items
-                .iter()
-                .filter_map(|id| app.saved.sidebar.resolve(id, catalog.as_ref()))
-                .filter(|item| app.saved.sidebar.matches_item(item, filter, None, active_tag))
-                .collect();
-            app.saved.sidebar.sort_items(&mut items);
-            if items.is_empty() {
-                message(
-                    ui,
-                    icon::FOLDER_SIMPLE,
-                    "This folder is empty",
-                    "Add items from Library or sidebar context menu.",
-                );
-            } else {
-                library_items_view(ui, app, &items, &folder.id, out);
-            }
-            return;
+    if let Some(folder_id) = app.library_folder.clone()
+        && let Some(folder) = app.saved.sidebar.folder(&folder_id).cloned()
+    {
+        let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+        if text_button(ui, pos2(bar.left() + 90.0, bar.center().y), Id::new("folder-back"), "All folders").clicked() {
+            out.push(Action::LibraryFolder(None));
         }
+        ui.add_space(8.0);
+        let (fhead, _) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::hover());
+        let tint = resolve_folder_color(&folder.color);
+        let badge = Rect::from_min_size(pos2(fhead.left(), fhead.center().y - 24.0), Vec2::splat(48.0));
+        ui.painter().rect_filled(badge, expressive::RADIUS_SM, tint.gamma_multiply(0.16));
+        ui.painter()
+            .text(badge.center(), Align2::CENTER_CENTER, icon::FOLDER_OPEN, solid(24.0), tint);
+        label(
+            ui,
+            pos2(badge.right() + 14.0, fhead.center().y - 8.0),
+            Align2::LEFT_CENTER,
+            &folder.name,
+            bold(22.0),
+            theme::text(),
+            (fhead.width() - 280.0).max(120.0),
+        );
+        label(
+            ui,
+            pos2(badge.right() + 14.0, fhead.center().y + 13.0),
+            Align2::LEFT_CENTER,
+            &format!("{} items", folder.items.len()),
+            sans(13.0),
+            theme::muted(),
+            180.0,
+        );
+        let del = Rect::from_center_size(pos2(fhead.right() - 18.0, fhead.center().y), Vec2::splat(34.0));
+        if icon_button(
+            ui,
+            del,
+            Id::new("folder-del"),
+            icon::TRASH,
+            glyph(16.0),
+            theme::muted(),
+            "Delete folder",
+        )
+        .clicked()
+        {
+            out.push(Action::DeleteFolder(folder.id.clone()));
+        }
+        let edit = Rect::from_center_size(pos2(del.left() - 20.0, fhead.center().y), Vec2::splat(34.0));
+        if icon_button(
+            ui,
+            edit,
+            Id::new("folder-edit"),
+            icon::PENCIL_SIMPLE,
+            glyph(16.0),
+            theme::muted(),
+            "Rename / color",
+        )
+        .clicked()
+        {
+            out.push(Action::OpenFolderEditor(Some(folder.id.clone())));
+        }
+        ui.add_space(12.0);
+        let mut items: Vec<&Item> = folder
+            .items
+            .iter()
+            .filter_map(|id| app.saved.sidebar.resolve(id, catalog.as_ref()))
+            .filter(|item| app.saved.sidebar.matches_item(item, filter, None, active_tag))
+            .collect();
+        app.saved.sidebar.sort_items(&mut items);
+        if items.is_empty() {
+            message(
+                ui,
+                icon::FOLDER_SIMPLE,
+                "This folder is empty",
+                "Add items from Library or sidebar context menu.",
+            );
+        } else {
+            library_items_view(ui, app, &items, &folder.id, out);
+        }
+        return;
     }
     if app.saved.sidebar.folders.is_empty() {
         message(
@@ -5413,7 +5404,7 @@ fn quick_tile(ui: &Ui, rect: Rect, id: Id, symbol: &str, tint: Color32, title: &
     ui.painter().rect_stroke(
         rect,
         expressive::RADIUS_MD,
-        Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.4 + 0.3 * hover)),
+        Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.4 + 0.3 * hover)),
         StrokeKind::Inside,
     );
     let badge = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 20.0), Vec2::splat(40.0));
@@ -5473,14 +5464,10 @@ fn swatch_color(ui: &mut Ui, center: Pos2, color: Color32, selected: bool, id: I
         ui.painter().circle_stroke(
             center,
             14.0,
-            Stroke::new(1.5, theme::translucent(theme::glass_stroke(), 0.7 * hover)),
+            Stroke::new(1.5_f32, theme::translucent(theme::glass_stroke(), 0.7 * hover)),
         );
     }
     resp.clicked()
-}
-
-fn color_from_folder(folder: &crate::library::FolderColor) -> Color32 {
-    resolve_folder_color(folder)
 }
 
 fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
@@ -5488,7 +5475,7 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
     let Some(editor) = &mut app.folder_editor else { return };
     let frame = Frame::new()
         .fill(theme::panel())
-        .stroke(Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.5)))
+        .stroke(Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.5)))
         .corner_radius(expressive::RADIUS_XL)
         .inner_margin(Margin::same(24));
     let title = if editor.id.is_some() { "Edit folder" } else { "New folder" };
@@ -5624,7 +5611,7 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             ui.painter().rect_stroke(
                 preview_rect,
                 8.0,
-                Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.6)),
+                Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.6)),
                 StrokeKind::Inside,
             );
 
@@ -5670,11 +5657,12 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
                 if hex_resp.changed() || (hex_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))) {
                     editor.color = crate::library::FolderColor::Hex(hex.clone());
                 }
-                if hex_resp.lost_focus() && !hex_resp.changed() {
-                    if let Some(h) = crate::library::normalize_hex(&editor.hex_draft) {
-                        editor.color = crate::library::FolderColor::Hex(h.clone());
-                        editor.hex_draft = h;
-                    }
+                if hex_resp.lost_focus()
+                    && !hex_resp.changed()
+                    && let Some(h) = crate::library::normalize_hex(&editor.hex_draft)
+                {
+                    editor.color = crate::library::FolderColor::Hex(h.clone());
+                    editor.hex_draft = h;
                 }
             }
 
@@ -5701,10 +5689,10 @@ fn folder_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
             if current_hex.as_deref() != Some(hex.as_str()) && !matches!(color, crate::library::FolderColor::Legacy(_)) {
                 // only override if draft looks intentional; keep legacy if not touched
             }
-            if matches!(color, crate::library::FolderColor::Hex(_)) || !editor.hex_draft.trim().is_empty() {
-                if crate::library::normalize_hex(&editor.hex_draft).is_some() {
-                    color = crate::library::FolderColor::Hex(hex);
-                }
+            if (matches!(color, crate::library::FolderColor::Hex(_)) || !editor.hex_draft.trim().is_empty())
+                && crate::library::normalize_hex(&editor.hex_draft).is_some()
+            {
+                color = crate::library::FolderColor::Hex(hex);
             }
         }
         out.push(Action::SaveFolder {
@@ -5731,7 +5719,7 @@ fn tag_dialog(app: &mut App, ctx: &egui::Context, out: &mut Vec<Action>) {
         .collect();
     let frame = Frame::new()
         .fill(theme::panel())
-        .stroke(Stroke::new(1.0, theme::translucent(theme::glass_stroke(), 0.5)))
+        .stroke(Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.5)))
         .corner_radius(expressive::RADIUS_XL)
         .inner_margin(Margin::same(24));
     let modal = egui::Modal::new(Id::new("tag-dialog"))
@@ -6112,11 +6100,11 @@ fn sidebar(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
     // resize handle on right edge
     let edge = Rect::from_min_max(pos2(area.right() - 4.0, area.top()), pos2(area.right() + 2.0, area.bottom()));
     let edge_resp = ui.interact(edge, Id::new("sidebar-resize"), Sense::drag());
-    if edge_resp.dragged() {
-        if let Some(pos) = ui.ctx().pointer_interact_pos() {
-            let new_w = (pos.x - area.left()).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
-            out.push(Action::SidebarWidth(new_w));
-        }
+    if edge_resp.dragged()
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
+    {
+        let new_w = (pos.x - area.left()).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+        out.push(Action::SidebarWidth(new_w));
     }
     if edge_resp.hovered() || edge_resp.dragged() {
         ui.painter().vline(
@@ -6394,7 +6382,7 @@ fn sidebar_collapsed(app: &App, ui: &mut Ui, area: Rect, out: &mut Vec<Action>) 
                         if active || hover > 0.0 {
                             let stroke = if active { theme::accent() } else { veil(0.25 * hover) };
                             ui.painter()
-                                .rect_stroke(art.expand(2.5), radius + 2.0, Stroke::new(1.5, stroke), StrokeKind::Outside);
+                                .rect_stroke(art.expand(2.5), radius + 2.0, Stroke::new(1.5_f32, stroke), StrokeKind::Outside);
                         }
                         cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
                         describe(&response, &item.title);
@@ -6449,16 +6437,15 @@ fn sidebar_drop_target(
                 None,
             );
         }
-        if gap > 0 {
-            if let SidebarSlot::FolderItem { folder_id, item_index, .. } = &slots[gap - 1] {
-                if pointer_y <= rects[gap - 1].bottom() - 2.0 {
-                    return (
-                        crate::library::DropTarget::InFolder(folder_id.clone(), item_index + 1),
-                        Some((line_y, true)),
-                        None,
-                    );
-                }
-            }
+        if gap > 0
+            && let SidebarSlot::FolderItem { folder_id, item_index, .. } = &slots[gap - 1]
+            && pointer_y <= rects[gap - 1].bottom() - 2.0
+        {
+            return (
+                crate::library::DropTarget::InFolder(folder_id.clone(), item_index + 1),
+                Some((line_y, true)),
+                None,
+            );
         }
     }
     let next_root = slots[gap..].iter().enumerate().find_map(|(offset, slot)| match slot {
@@ -7004,11 +6991,11 @@ fn sidebar_item_menu_full(ui: &mut Ui, app: &App, item: &Item, slot: &SidebarSlo
             ui.close();
         }
     }
-    if let Some(folder_id) = current_folder {
-        if menu_row(ui, icon::FOLDER_SIMPLE_MINUS, glyph(15.0), theme::muted(), "Remove from folder").clicked() {
-            out.push(Action::RemoveFromFolder(folder_id.to_owned(), item.browse_id.clone()));
-            ui.close();
-        }
+    if let Some(folder_id) = current_folder
+        && menu_row(ui, icon::FOLDER_SIMPLE_MINUS, glyph(15.0), theme::muted(), "Remove from folder").clicked()
+    {
+        out.push(Action::RemoveFromFolder(folder_id.to_owned(), item.browse_id.clone()));
+        ui.close();
     }
     menu_divider(ui);
     if menu_row(ui, icon::TAG, glyph(15.0), theme::muted(), "Edit tags").clicked() {
@@ -7060,65 +7047,6 @@ fn sidebar_folder_menu(ui: &mut Ui, folder: &crate::library::Folder, slot: &Side
         ui.close();
     }
 }
-fn sidebar_folder_row(app: &App, ui: &mut Ui, folder_id: &str, _root_index: usize, _catalog: &Arc<Catalog>, out: &mut Vec<Action>) {
-    let Some(folder) = app.saved.sidebar.folder(folder_id).cloned() else {
-        return;
-    };
-    let (slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    let rect = slot.shrink2(vec2(12.0, 1.0));
-    let hover = hover_of(ui, &response);
-    ui.painter()
-        .rect_filled(rect, ROW_RADIUS, theme::translucent(theme::glass(), 0.25 * hover));
-    let icon_rect = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
-    let fc = resolve_folder_color(&folder.color);
-    ui.painter().rect_filled(icon_rect, expressive::RADIUS_SM, fc.gamma_multiply(0.18));
-    ui.painter().text(
-        icon_rect.center(),
-        Align2::CENTER_CENTER,
-        if folder.open { icon::FOLDER_OPEN } else { icon::FOLDER },
-        glyph(20.0),
-        fc,
-    );
-    let left = icon_rect.right() + 12.0;
-    label(
-        ui,
-        pos2(left, rect.center().y - 9.0),
-        Align2::LEFT_CENTER,
-        &folder.name,
-        medium(13.5),
-        theme::text(),
-        rect.right() - left - 30.0,
-    );
-    label(
-        ui,
-        pos2(left, rect.center().y + 9.0),
-        Align2::LEFT_CENTER,
-        &format!("{} items", folder.items.len()),
-        sans(12.0),
-        theme::muted(),
-        rect.right() - left - 30.0,
-    );
-    let chevron = if folder.open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-    ui.painter().text(
-        pos2(rect.right() - 18.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        chevron,
-        glyph(14.0),
-        theme::muted(),
-    );
-    describe(&response, &folder.name);
-    if response.clicked() {
-        out.push(Action::ToggleFolder(folder_id.to_owned()));
-    }
-    let slot = SidebarSlot::Folder {
-        folder_id: folder_id.to_owned(),
-        root_index: _root_index,
-    };
-    response.context_menu(|ui| {
-        sidebar_folder_menu(ui, &folder, &slot, out);
-    });
-}
-
 fn legacy_folder_color(index: u8) -> Color32 {
     match index % FOLDER_COLORS as u8 {
         0 => theme::primary(),
@@ -7179,10 +7107,10 @@ fn album_color_candidates(app: &App, ctx: &egui::Context) -> Vec<Color32> {
 
     // Prefer currently playing cover tint; also try header/browse context covers.
     let mut urls: Vec<String> = Vec::new();
-    if let Some(item) = app.now_playing() {
-        if !item.thumb.is_empty() {
-            urls.push(item.thumb.clone());
-        }
+    if let Some(item) = app.now_playing()
+        && !item.thumb.is_empty()
+    {
+        urls.push(item.thumb.clone());
     }
     // Current route browse item may have a thumb in header state; fall back to any
     // recent/liked cover already known through saved state isn't directly available,
@@ -7209,83 +7137,6 @@ fn album_color_candidates(app: &App, ctx: &egui::Context) -> Vec<Color32> {
 
     candidates.truncate(6);
     candidates
-}
-
-fn sidebar_item_row(app: &App, ui: &mut Ui, item: &Item, slot: SidebarSlot, out: &mut Vec<Action>) {
-    let browse_id = match &slot {
-        SidebarSlot::RootItem { browse_id, .. } | SidebarSlot::FolderItem { browse_id, .. } => browse_id.clone(),
-        SidebarSlot::Folder { .. } => return,
-    };
-    let (row_slot, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    let rect = row_slot.shrink2(vec2(12.0, 1.0));
-    let active = matches!(app.route(), Route::Browse(id) if *id == browse_id);
-    let hover = hover_of(ui, &response);
-    let fill = if active {
-        theme::secondary_container()
-    } else {
-        theme::translucent(theme::glass(), 0.35 * hover)
-    };
-    ui.painter().rect_filled(rect, ROW_RADIUS, fill);
-    let art = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 20.0), Vec2::splat(40.0));
-    cover(ui, &app.art, &item.thumb, art, app.saved.cover_shape, item.is_artist);
-    let left = art.right() + 12.0;
-    let width = rect.right() - left - 14.0;
-    let kind = if item.is_artist {
-        "Artist".to_owned()
-    } else {
-        item.subtitle.clone()
-    };
-    label(
-        ui,
-        pos2(left, rect.center().y - 9.0),
-        Align2::LEFT_CENTER,
-        &item.title,
-        medium(13.5),
-        theme::text(),
-        width,
-    );
-    label(
-        ui,
-        pos2(left, rect.center().y + 9.0),
-        Align2::LEFT_CENTER,
-        &kind,
-        sans(12.5),
-        theme::muted(),
-        width,
-    );
-    describe(&response, &item.title);
-    if response.clicked() {
-        out.push(Action::Go(Route::Browse(item.browse_id.clone())));
-    }
-    response.context_menu(|ui| {
-        ui.set_width(MENU_WIDTH);
-        let in_sidebar = app.saved.sidebar.is_in_sidebar(&item.browse_id);
-        let pin_label = if in_sidebar { "Remove from sidebar" } else { "Add to sidebar" };
-        if menu_row(
-            ui,
-            if in_sidebar { icon::PUSH_PIN_SLASH } else { icon::PUSH_PIN },
-            glyph(15.0),
-            theme::muted(),
-            pin_label,
-        )
-        .clicked()
-        {
-            out.push(Action::ToggleSidebarPin(item.clone()));
-            ui.close();
-        }
-        for folder in &app.saved.sidebar.folders {
-            if menu_row(ui, icon::FOLDER, glyph(15.0), theme::muted(), &format!("Add to {}", folder.name)).clicked() {
-                out.push(Action::AddToFolder(folder.id.clone(), item.clone()));
-                ui.close();
-            }
-        }
-        if let SidebarSlot::FolderItem { folder_id, .. } = &slot {
-            if menu_row(ui, icon::MINUS_CIRCLE, glyph(15.0), theme::muted(), "Remove from folder").clicked() {
-                out.push(Action::RemoveFromFolder(folder_id.clone(), item.browse_id.clone()));
-                ui.close();
-            }
-        }
-    });
 }
 
 fn update_offer(app: &App, ui: &Ui, slot: Rect, out: &mut Vec<Action>) {
@@ -7735,11 +7586,11 @@ fn queue_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
     // Resize handle on left edge
     let edge = Rect::from_min_max(pos2(area.left() - 2.0, area.top()), pos2(area.left() + 4.0, area.bottom()));
     let edge_resp = ui.interact(edge, Id::new("queue-resize"), Sense::drag());
-    if edge_resp.dragged() {
-        if let Some(pos) = ui.ctx().pointer_interact_pos() {
-            let new_w = (area.right() - pos.x).clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX);
-            out.push(Action::QueueWidth(new_w));
-        }
+    if edge_resp.dragged()
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
+    {
+        let new_w = (area.right() - pos.x).clamp(QUEUE_WIDTH_MIN, QUEUE_WIDTH_MAX);
+        out.push(Action::QueueWidth(new_w));
     }
     if edge_resp.hovered() || edge_resp.dragged() {
         ui.painter().vline(

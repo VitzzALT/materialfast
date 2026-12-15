@@ -1,4 +1,4 @@
-use crate::{auth, library::ItemKind, romanize};
+use crate::{auth, romanize};
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -484,14 +484,6 @@ impl Client {
             token = continuation(&response);
         }
         Ok(items)
-    }
-
-    fn source_of(kind: ItemKind) -> LibrarySource {
-        match kind {
-            ItemKind::Playlist => LibrarySource::Playlists,
-            ItemKind::Album => LibrarySource::Albums,
-            ItemKind::Artist => LibrarySource::Artists,
-        }
     }
 
     fn normalize_library_items(page: Page, source: LibrarySource) -> Vec<Item> {
