@@ -41,15 +41,18 @@ enum DestState {
     Suspect,
 }
 
-pub fn new_id_for(old_id: &str) -> Option<String> {
-    let suffix = old_id.strip_prefix(OLD_ID)?;
-    Some(format!("{NEW_ID}{suffix}"))
+fn id_pair(current: &str) -> Option<(String, String)> {
+    let suffix = current.strip_prefix(NEW_ID).or_else(|| current.strip_prefix(OLD_ID))?;
+    let name_valid = match suffix.strip_prefix('-') {
+        None => suffix.is_empty(),
+        Some(name) => !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+    };
+    name_valid.then(|| (format!("{OLD_ID}{suffix}"), format!("{NEW_ID}{suffix}")))
 }
 
 pub fn profile_dirs() -> Option<(PathBuf, PathBuf)> {
-    let old_id = crate::app_id();
-    let new_id = new_id_for(old_id)?;
-    Some((eframe::storage_dir(old_id)?, eframe::storage_dir(&new_id)?))
+    let (old_id, new_id) = id_pair(crate::app_id())?;
+    Some((eframe::storage_dir(&old_id)?, eframe::storage_dir(&new_id)?))
 }
 
 fn dest_name(dir: &Path) -> String {
@@ -594,11 +597,25 @@ mod tests {
     }
 
     #[test]
-    fn profile_ids_map_old_to_new_without_mixing() {
-        assert_eq!(new_id_for("tubefast").as_deref(), Some("nimbo"));
-        assert_eq!(new_id_for("tubefast-dev").as_deref(), Some("nimbo-dev"));
-        assert_eq!(new_id_for("tubefast-work_1").as_deref(), Some("nimbo-work_1"));
-        assert_eq!(new_id_for("other"), None);
+    fn id_pair_accepts_both_ids_and_rejects_invalid_suffixes() {
+        let pair = |old: &str, new: &str| Some((old.to_owned(), new.to_owned()));
+        assert_eq!(id_pair("tubefast"), pair("tubefast", "nimbo"));
+        assert_eq!(id_pair("nimbo"), pair("tubefast", "nimbo"));
+        assert_eq!(id_pair("tubefast-dev"), pair("tubefast-dev", "nimbo-dev"));
+        assert_eq!(id_pair("nimbo-dev"), pair("tubefast-dev", "nimbo-dev"));
+        assert_eq!(id_pair("tubefast-work_1"), pair("tubefast-work_1", "nimbo-work_1"));
+        assert_eq!(id_pair("nimbo-work_1"), pair("tubefast-work_1", "nimbo-work_1"));
+        assert_eq!(id_pair("tubefast-a-b-c"), pair("tubefast-a-b-c", "nimbo-a-b-c"));
+        assert_eq!(id_pair("nimbo-a-b-c"), pair("tubefast-a-b-c", "nimbo-a-b-c"));
+        assert_eq!(id_pair("other"), None);
+        assert_eq!(id_pair("materialfast"), None);
+        assert_eq!(id_pair("nimbox"), None);
+        assert_eq!(id_pair("tubefastx"), None);
+        assert_eq!(id_pair("nimbo-"), None);
+        assert_eq!(id_pair("tubefast-"), None);
+        assert_eq!(id_pair("nimbo-two words"), None);
+        assert_eq!(id_pair("tubefast-dev!"), None);
+        assert_eq!(id_pair("nimbo-é"), None);
     }
 
     #[test]
