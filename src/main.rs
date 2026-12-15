@@ -8,6 +8,7 @@ mod expressive;
 mod hotkeys;
 mod library;
 mod media;
+mod migrate;
 mod motion;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -123,6 +124,45 @@ fn main() -> eframe::Result {
         (Some(query), None) if !query.starts_with("--") => (Some(query), false),
         _ => (None, false),
     };
+    if let Some((old_dir, new_dir)) = migrate::profile_dirs() {
+        match migrate::migrate(&old_dir, &new_dir) {
+            Ok(report) => {
+                match report.outcome {
+                    migrate::Outcome::Migrated => {
+                        eprintln!("prepared {} from {}", new_dir.display(), old_dir.display());
+                    }
+                    migrate::Outcome::AlreadyThere => {
+                        eprintln!("data migration already present for {}", new_dir.display());
+                    }
+                    migrate::Outcome::NoSource => {
+                        eprintln!("no data to migrate from {}", old_dir.display());
+                    }
+                    migrate::Outcome::Locked => {
+                        eprintln!(
+                            "data migration skipped for {}: another process is migrating this profile",
+                            new_dir.display()
+                        );
+                    }
+                    migrate::Outcome::SuspectDestination => {
+                        eprintln!(
+                            "existing {} is not trusted (missing or invalid migration marker or data); leaving it untouched",
+                            new_dir.display()
+                        );
+                    }
+                }
+                if !report.skipped.is_empty() {
+                    eprintln!("data migration skipped {} item(s):", report.skipped.len());
+                    for path in report.skipped.iter().take(20) {
+                        eprintln!("  skipped {}", path.display());
+                    }
+                    if report.skipped.len() > 20 {
+                        eprintln!("  ... and {} more", report.skipped.len() - 20);
+                    }
+                }
+            }
+            Err(error) => eprintln!("data migration skipped for {}: {error}", old_dir.display()),
+        }
+    }
     run_window(query, autoplay, updated)
 }
 
