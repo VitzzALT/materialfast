@@ -293,14 +293,18 @@ fn slider_control_colors(state: RowState) -> (Color32, Color32) {
     }
 }
 
-/// Stroke for the DeepL key field: `glass_stroke` at rest, the theme primary
-/// while focused. Hover is handled by the subtle row veil, not by the stroke.
-fn deepl_field_stroke(focused: bool) -> Stroke {
+/// Stroke for the DeepL key field: transparent at rest, `glass_stroke`
+/// faded in by the row hover amount, and the theme primary while focused.
+fn deepl_field_stroke(focused: bool, lit: f32) -> Stroke {
     if focused {
         Stroke::new(1.5_f32, theme::primary())
     } else {
-        Stroke::new(1.0_f32, theme::glass_stroke())
+        Stroke::new(1.0_f32, theme::glass_stroke().gamma_multiply(lit))
     }
+}
+
+fn deepl_field_surface(focused: bool, lit: f32) -> Color32 {
+    theme::floating().gamma_multiply(if focused { 1.0 } else { lit })
 }
 
 /// Caret color for the translation-language picker: description-level
@@ -5861,12 +5865,12 @@ fn lyrics_translation_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
         // memory read. This only paints the existing row; text edit geometry
         // is unchanged.
         let field_surface = theme::floating();
-        ui.painter().add(Shape::rect_filled(row, 7.0, field_surface));
+        let field_fill = ui.painter().add(Shape::Noop);
         ui.painter().text(
             pos2(row.left() + SETTING_ICON_X * scale, row.center().y),
             Align2::CENTER_CENTER,
             icon::KEY,
-            solid(17.0 * scale),
+            glyph(17.0 * scale),
             setting_icon_color(card_surface(), RowState::Active, 0.0),
         );
         let field = Rect::from_min_max(
@@ -5884,11 +5888,15 @@ fn lyrics_translation_section(ui: &mut Ui, app: &App, out: &mut Vec<Action>) {
             .vertical_align(Align::Center)
             .hint_text(RichText::new("DeepL API key").color(theme::description_on(field_surface)));
         let typed = ui.put(field, edit);
+        ui.painter().set(
+            field_fill,
+            Shape::rect_filled(row, 7.0, deepl_field_surface(typed.has_focus(), lit)),
+        );
         // Inside stroke on the existing row: drawn after the TextEdit (so the
         // text/cursor stay above it) and driven solely by the widget's own
         // Response, not by hover or an anticipated memory lookup.
         ui.painter()
-            .rect_stroke(row, 7.0, deepl_field_stroke(typed.has_focus()), StrokeKind::Inside);
+            .rect_stroke(row, 7.0, deepl_field_stroke(typed.has_focus(), lit), StrokeKind::Inside);
         typed.widget_info(|| WidgetInfo::labeled(WidgetType::TextEdit, true, "DeepL API key"));
         if typed.changed() {
             out.push(Action::TranslationKeyTyped(key));
@@ -10164,11 +10172,22 @@ mod tests {
     #[test]
     fn deepl_field_and_caret_helpers_keep_contrast_and_states() {
         let surface = card_surface();
-        let rest = deepl_field_stroke(false);
-        let focused = deepl_field_stroke(true);
-        assert_eq!(rest.color, theme::glass_stroke());
+        let rest = deepl_field_stroke(false, 0.0);
+        let partial = deepl_field_stroke(false, 0.5);
+        let hovered = deepl_field_stroke(false, 1.0);
+        let focused = deepl_field_stroke(true, 0.0);
+        assert_eq!(rest.color.a(), 0);
+        assert!(partial.color.a() > 0 && partial.color.a() < hovered.color.a());
+        assert_eq!(hovered.color, theme::glass_stroke());
         assert_eq!(focused.color, theme::primary());
-        assert!(focused.width > rest.width);
+        assert_eq!(deepl_field_stroke(true, 1.0), focused);
+        assert!(focused.width > hovered.width);
+        assert_eq!(deepl_field_surface(false, 0.0).a(), 0);
+        let surface_partial = deepl_field_surface(false, 0.5);
+        assert!(surface_partial.a() > 0 && surface_partial.a() < theme::floating().a());
+        assert_eq!(deepl_field_surface(false, 1.0), theme::floating());
+        assert_eq!(deepl_field_surface(true, 0.0), theme::floating());
+        assert_eq!(deepl_field_surface(true, 1.0), theme::floating());
 
         let field_surface = theme::floating();
         let hint = theme::description_on(field_surface);
