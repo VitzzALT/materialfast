@@ -489,6 +489,10 @@ fn claim_and_publish(staging: &Path, new_dir: &Path) -> Result<Outcome, String> 
         }
         Err(error) => return Err(error),
     };
+    if let Err(error) = copy_permissions(staging, new_dir) {
+        let _ = fs::remove_file(&token);
+        return Err(error);
+    }
     match publish_into_empty(staging, new_dir) {
         Ok(()) => {
             sync_dir(new_dir);
@@ -1019,6 +1023,23 @@ mod tests {
         assert!(no_replace_unavailable(&io::Error::from_raw_os_error(95)));
         assert!(!no_replace_unavailable(&io::Error::from_raw_os_error(17)));
         assert!(!no_replace_unavailable(&io::Error::from_raw_os_error(39)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claim_publication_preserves_the_staging_root_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let base = scratch("claimperms");
+        let new = base.join("nimbo");
+        fs::create_dir_all(&new).unwrap();
+        let staging = prepared_staging(&base);
+        fs::set_permissions(&staging, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(publish_by_claim(&staging, &new).unwrap(), Outcome::Migrated);
+        assert_eq!(fs::metadata(&new).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(!new.join(CLAIM).exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(unix)]
