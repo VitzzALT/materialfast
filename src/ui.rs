@@ -6839,9 +6839,7 @@ fn sidebar_library_section(app: &App, ui: &mut Ui, out: &mut Vec<Action>) {
         }
         if ui.input(|i| i.pointer.any_released()) {
             let slot = slots[from].clone();
-            if slot.is_folder() || !matches!(target, crate::library::DropTarget::IntoFolder(_)) || true {
-                out.push(Action::SidebarReorder(slot, target));
-            }
+            out.push(Action::SidebarReorder(slot, target));
             ui.data_mut(|d| d.remove::<f32>(grab_id));
         }
     } else if ui.input(|i| i.pointer.any_released()) {
