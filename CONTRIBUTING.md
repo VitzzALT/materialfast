@@ -1,4 +1,4 @@
-# Contributing to Materialfast
+# Contributing to Nimbo
 
 Thanks for wanting to help. Bug reports, fixes and features are all welcome.
 

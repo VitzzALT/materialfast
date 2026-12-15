@@ -1,5 +1,31 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" role="img" aria-label="Materialfast">
-  <circle cx="50" cy="50" r="48" fill="#F4623F"/>
-  <circle cx="50" cy="50" r="27.5" fill="none" stroke="#0A0B0D" stroke-width="2"/>
-  <circle cx="50" cy="50" r="8.5" fill="#0A0B0D"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Nimbo">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0%" stop-color="#2a2440"/>
+      <stop offset="60%" stop-color="#17131f"/>
+      <stop offset="100%" stop-color="#0d0b11"/>
+    </radialGradient>
+    <linearGradient id="cloud" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f3edff"/>
+      <stop offset="100%" stop-color="#b79ce0"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#b79ce0" stop-opacity="0.55"/>
+      <stop offset="70%" stop-color="#b79ce0" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#b79ce0" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="236" r="210" fill="url(#glow)"/>
+  <g transform="translate(256 262) scale(7.4) translate(-32 -25)" filter="url(#soft)" opacity="0.5">
+    <path d="M18 39.5c-7.5 0-13-5.2-13-12.2 0-6.6 4.8-11.7 11.4-12.2C18.6 8.6 24.2 4 31.6 4c8.6 0 15.2 6.2 16.2 14 6 .4 10.2 4.5 10.2 10.3 0 6.4-4.8 11.2-11.6 11.2z" fill="#b79ce0"/>
+  </g>
+  <g transform="translate(256 258) scale(7.4) translate(-32 -25)">
+    <path d="M18 39.5c-7.5 0-13-5.2-13-12.2 0-6.6 4.8-11.7 11.4-12.2C18.6 8.6 24.2 4 31.6 4c8.6 0 15.2 6.2 16.2 14 6 .4 10.2 4.5 10.2 10.3 0 6.4-4.8 11.2-11.6 11.2z" fill="url(#cloud)"/>
+    <ellipse cx="25" cy="24.5" rx="1.9" ry="4.2" fill="#17131f"/>
+    <ellipse cx="39" cy="24.5" rx="1.9" ry="4.2" fill="#17131f"/>
+  </g>
 </svg>

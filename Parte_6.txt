@@ -1,0 +1,77 @@
+PARTE 6 - Auditoria de Rename "Nimbo" e Identidade Técnica
+
+=== SOBRE "NIMBO" ===
+
+- O histórico da sessão confirma explicitamente: **"Nimbo" é apenas ideia, sem rename** (consenso do dono). 
+- `APP_NAME = "Materialfast"` (src/main.rs:36), `APP_ID = "tubefast"` (várias referências).
+- Não houve rename implementado. Não há mudança de nome em curso. Qualquer menção a "Nimbo" como nome futuro do app é especulativa e não corresponde a código ou decisões tomadas.
+
+=== OCORRÊNCIAS DE Materialfast E TUBEFAST ===
+
+- `Materialfast`: 60 ocorrências em `src/`, `README.md`, `linux/`, `macos/`, `.github/` (nome do app, notas, tags).
+- `Tubefast`: 143 ocorrências em `src/`, `tubefast/src/`, `tubefast/linux/`, `tubefast/assets/`, `clients.json`, `Cargo.toml` (referência ao upstream).
+- `APP_NAME`: definido em `src/main.rs:36` como `"Materialfast"`.
+- `APP_ID`: definido como `"tubefast"` em `src/app.rs` e usado em URLs de API, update checks, Discord presence.
+
+=== IDENTIDADE TÉCNICA ===
+
+- O projeto se identifica como **Materialfast** em todo o código-fonte, recursos e mensagens.
+- O binário compilado carrega o nome "Materialfast" (via `CARGO_PKG_NAME` do `Cargo.toml`).
+- O pacote Linux (`install.sh`) instala como `tubefast` (nome do atalho `.desktop`, ícone, binário instalado), mas o app que roda se chama "Materialfast".
+- O updater (`src/update.rs`) referencia o repositório `https://github.com/yigitbozyaka/tubefast` e assets `tubefast-*.exe`, `tubefast-linux-x64`, `Tubefast-x86_64.AppImage`. Isso cria uma dissonância: o app se chama "Materialfast" mas o canal de updates espera binários nomeados como "Tubefast". Essa foi uma decisão de arquitetura herdada do upstream; não há plano de mudança anunciado.
+
+=== ATUALIZADOR (update.rs) ===
+
+- `src/update.rs:565-566`: `Self::Tubefast => "yigitbozyaka/tubefast"`, `Self::Materialfast => "VitzzALT/materialfast"`.
+- Assets de download: `tubefast.exe`, `tubefast-linux-x64`, `Tubefast-x86_64.AppImage`, `tubefast-macos-universal.zip`.
+- O updater não altera o nome do app em execução; apenas baixa e substitui o binário. Se o usuário tiver o binário chamado "tubefast" e o app mostrar "Materialfast", o updater continuará a oferecer atualizações "tubefast" compatíveis com o nome do pacote, não do app.
+
+=== BANDEJA (tray.rs) ===
+
+- `src/tray.rs`: Menu de bandeja com opções de "Restaurar", "Quit", e estado de conexão.
+- Discord Rich Presence `APPLICATION_ID = 1558230893519306802` (src/discord.rs).
+- Não há referências a "Nimbo" no código da bandeja.
+
+=== INTEGRAÇÕES ===
+
+- **YouTube Music**: `src/ytm.rs` usa `LRCLIB_UA = concat!("Materialfast ", version, " (", repo, ")")` — identidade "Materialfast" inserida na User-Agent da API.
+- **Matugen/Hyprland**: O histórico mostra configuração de temas Matugen para AwesomeWM (`.config/awesome/theme/theme.lua`), mas **não há código do Materialfast que interaja com Matugen ou Hyprland**. A referência é apenas de configuração externa do usuário, não de integração do projeto.
+- **Hyprland**: Aviso de hotkeys Wayland em `src/hotkeys.rs:341`. Não há integração específica do Materialfast com Hyprland; o código apenas lê dados de viewport do egui/eframe.
+
+=== CAMINHOS DE CONFIGURAÇÃO, SESSÃO, CACHE E library_order ===
+
+- **Perfis/login**: Login usa perfil isolado para ler cookies HttpOnly (fix/browser-login, commit b832300). Chromium com `--new-window` (sem `--app=`); Firefox em duas fases (janela visível sem remote debugging, depois headless via BiDi).
+- **Cache de capas**: `src/art.rs` — cache keyado por `(ytm::sized(url, px), px)`. Não armazena identificadores antigos do "tubefast".
+- **library_order**: Não encontrado como flag/struct explícita no código. A ordem da library/queue é gerenciada via `playback.rs` (repeat/shuffle/saved state). Não há caminho de config "library_order" que precise de migração.
+- **Sessão/Cache**: Dados de `Saved` struct (`src/app.rs`) focam em `focus`, `relative_fit`, `ui_scale`, `ui_mode`, `show_liked`, `show_recent`, etc. Não há chave que referencie "Nimbo" ou antigo nome de app.
+
+=== RISCOS DE COMPATIBILIDADE ===
+
+- Como não houve rename "Nimbo", **não há riscos de compatibilidade decorrentes de mudança de nome**. O status quo (Materialfast/tubefast) é mantido.
+- O discrepancy entre o nome do app ("Materialfast") e o nome dos pacotes/updates ("tubefast") existe desde o início e não é um risco novo — é o estado conhecido.
+- Migração gradual: Caso haja futuro rename, seria necessário atualizar: `APP_NAME`, `APP_ID`, URLs de API, nomes de assets de update, `RELEASE_NOTES.md`, e reemitigrar configs salvas (mas não há indício de que isso será feito).
+
+=== PLANO GRADUAL DE MIGRAÇÃO SEM PERDA DE DADOS ===
+
+1. Manter `APP_NAME = "Materialfast"` e `APP_ID = "tubefast"` enquanto não houver decisão contrária.
+2. Se decidir rename no futuro:
+   - Atualizar `src/main.rs:36` (`APP_NAME`).
+   - Atualizar `src/app.rs` e todas as referências `APP_ID = "tubefast"`.
+   - Atualizar `src/ytm.rs` User-Agent e `LATEST_CLIENTS`.
+   - Atualizar `src/update.rs` assets URLs e repository.
+   - Atualizar `RELEASE_NOTES.md` e `README.md`.
+   - **Não apagar** dados `Saved` existentes — eles são chaves por `video_id`, não por nome de app.
+   - Manter `tubefast/` como clone de referência somente leitura.
+3. Como decisão atual é "Nimbo apenas ideia", **nenhum passo de migração é executado**. O projeto permanece com identidade Materialfast/tubefast.
+
+=== RESUMO EXECUTADO ===
+
+- "Nimbo" confirmado como ideia somente — sem rename implementado.
+- `APP_NAME = "Materialfast"`, `APP_ID = "tubefast"` mantidos em todo código.
+- Atualizador referencia `tubefast` assets — dissonância conhecida, não correção necessária sem decisão.
+- Integrações YouTube Music usam identidade "Materialfast" corretamente.
+- Nenhuma integração Materialfast↔Matugen/Hyprland existe no código.
+- Riscos de compatibilidade: nulos (sem rename).
+- Plano gradual documentado caso decisão mude no futuro, mas não executado.
+
+=== FIM DA PARTE 6 ===

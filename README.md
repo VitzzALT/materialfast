@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/logo.svg" alt="Materialfast logo" width="88" height="88">
+  <img src="assets/logo.svg" alt="Nimbo logo" width="88" height="88">
 </p>
 
-<h1 align="center">Materialfast</h1>
+<h1 align="center">Nimbo</h1>
 
 <p align="center"><strong>YouTube Music, native and fast.</strong><br>A native desktop player for Windows, macOS and Linux, built with Rust and egui. No browser engine inside.</p>
 
@@ -19,13 +19,13 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/yigitbozyaka/tubefast" alt="MIT license"></a>
 </p>
 
-![Materialfast playing a track, with the home feed in the middle and the queue on the right](docs/home.png)
+![Nimbo playing a track, with the home feed in the middle and the queue on the right](docs/home.png)
 
-Materialfast is a native YouTube Music desktop player built with Rust and [egui](https://github.com/emilk/egui). It uses [eframe](https://github.com/emilk/egui/tree/master/crates/eframe) and glow to draw its own interface, talks to YouTube Music directly and decodes audio locally. There is no Chromium or WebView embedded in the app.
+Nimbo is a native YouTube Music desktop player built with Rust and [egui](https://github.com/emilk/egui). It uses [eframe](https://github.com/emilk/egui/tree/master/crates/eframe) and glow to draw its own interface, talks to YouTube Music directly and decodes audio locally. There is no Chromium or WebView embedded in the app.
 
-The app name is Materialfast. The public repository, Rust package, storage ID and compiled executable still use the historical `tubefast` name, so links, commands and download filenames below intentionally keep it.
+The app name is Nimbo. The public repository, Rust package, storage ID and compiled executable still use the historical `tubefast` name, so links, commands and download filenames below intentionally keep it.
 
-![Materialfast from cold start to synced lyrics: the home feed, a search, a song playing, and the lyrics following it](docs/demo.gif)
+![Nimbo from cold start to synced lyrics: the home feed, a search, a song playing, and the lyrics following it](docs/demo.gif)
 
 ## What you get
 
@@ -37,12 +37,12 @@ The app name is Materialfast. The public repository, Rust package, storage ID an
 | **Now playing and lyrics** | Click the cover or the title in the bar for a full-window view of the track. Its lyrics tab follows the song line by line when YouTube Music has timed lyrics, looks for them on [lrclib.net](https://lrclib.net) when it does not, and shows plain text when neither has them. Korean and Russian lyrics can show an approximate romanized line under each line, with a switch in the lyrics panel. |
 | **Material You dynamic theming** | The interface follows a Material You-style palette. When a wallpaper-derived scheme is available, it uses that as the base; while a song is loaded, accents can follow the current cover without losing the wallpaper surfaces. Cover shape is changeable in Settings, and animations respect the system's Reduced Motion setting. |
 | **Audio spectrum visualizer** | The full-screen player shows a 32-band spectrum that reacts to the playing track and fades in and out. Its position is configurable in Settings > Appearance: **Top** or **Bottom** relative to the queue. It calms down with Reduced Motion and does not keep repainting while the window cannot render. |
-| **Updates itself** | When a new version is out, Materialfast tells you and installs it with one click, then restarts with your queue where it was. It works on Windows, for the AppImage and for a writable Linux binary folder, and for the macOS app bundle in a folder you can write to. Installs from a package manager or a read-only folder show the download page instead. |
+| **Updates itself** | When a new version is out, Nimbo tells you and installs it with one click, then restarts with your queue where it was. It works on Windows, for the AppImage and for a writable Linux binary folder, and for the macOS app bundle in a folder you can write to. Installs from a package manager or a read-only folder show the download page instead. |
 | **Media keys** | Play, pause, next and previous keys work from any window, and the track shows up in the Windows media overlay, in Now Playing on macOS and in the Linux desktop's media controls (MPRIS), with its cover and progress. |
-| **Global hotkeys** | Turn on **Global hotkeys** in Settings and play, pause, skip, change Materialfast's volume and open the media overlay while a game or another app has focus. Every shortcut can be changed or cleared, and a shortcut another app already holds is marked. They go straight to Materialfast, so other media players do not get in the way. Off until you turn it on. On Linux they work on X11 and on Wayland through the desktop's global shortcuts portal, where the keys are chosen in system settings; Settings says so if the portal is missing. |
+| **Global hotkeys** | Turn on **Global hotkeys** in Settings and play, pause, skip, change Nimbo's volume and open the media overlay while a game or another app has focus. Every shortcut can be changed or cleared, and a shortcut another app already holds is marked. They go straight to Nimbo, so other media players do not get in the way. Off until you turn it on. On Linux they work on X11 and on Wayland through the desktop's global shortcuts portal, where the keys are chosen in system settings; Settings says so if the portal is missing. |
 | **Media overlay** | With **Global hotkeys** turned on in Settings, press `Ctrl` + `Alt` + `O` (changeable there) to open an always-on-top overlay with the current song, playback controls and the next songs in the queue. It does not take focus from your game. Opacity, position, playback controls and next up can each be changed or hidden in Settings. It works over windowed and borderless games, not exclusive fullscreen. On Linux it works on X11 and on Wayland desktops that support the layer shell protocol, such as KDE Plasma, Hyprland and sway. GNOME does not support it, so Settings says it is not available there. |
-| **Minimize to tray** | Turn on **Minimize to tray on close** under Settings > Window and closing the window sends Materialfast to the tray. Music keeps playing and global hotkeys keep working. Left-click the tray icon to bring it back, right-click for Show and Quit. On Linux the tray needs a StatusNotifierItem host, which KDE Plasma has built in; GNOME needs the AppIndicator extension. |
-| **Discord status** | Turn on **Show on Discord** in Settings and your Discord profile shows the song you are listening to, with its artist, cover and progress. The same section picks what the short status next to your name says: Materialfast, the artist, the song or a text of your own. It is off until you turn it on. |
+| **Minimize to tray** | Turn on **Minimize to tray on close** under Settings > Window and closing the window sends Nimbo to the tray. Music keeps playing and global hotkeys keep working. Left-click the tray icon to bring it back, right-click for Show and Quit. On Linux the tray needs a StatusNotifierItem host, which KDE Plasma has built in; GNOME needs the AppIndicator extension. |
+| **Discord status** | Turn on **Show on Discord** in Settings and your Discord profile shows the song you are listening to, with its artist, cover and progress. The same section picks what the short status next to your name says: Nimbo, the artist, the song or a text of your own. It is off until you turn it on. |
 | **A home feed that knows you** | Signed out, the feed is built from what you played here. Signed in, you get your own YouTube Music feed and playlists. |
 | **Your library, kept locally** | Liked songs, listening history and saved albums, playlists and artists live on your computer. |
 | **Real covers, clean titles** | Music videos show the album cover of the song instead of a video frame whenever YouTube knows which song it is. Titles drop "(Official Audio)", "[Lyrics]" and the like, and a featured artist moves to the artist line. |
@@ -76,13 +76,13 @@ scoop install https://github.com/yigitbozyaka/tubefast/releases/latest/download/
 2. Right-click the zip, choose **Properties**, tick **Unblock** and press **OK**.
 3. Unzip it anywhere and run `tubefast.exe`.
 
-Step 2 is there because Materialfast is not code signed. Windows trusts a new program only after enough people have run it, so without that step the first launch shows "Windows protected your PC". If you see it, choose **More info**, then **Run anyway**.
+Step 2 is there because Nimbo is not code signed. Windows trusts a new program only after enough people have run it, so without that step the first launch shows "Windows protected your PC". If you see it, choose **More info**, then **Run anyway**.
 
 **On macOS:**
 
 1. Download `tubefast-macos-universal.zip` from the [latest release](https://github.com/yigitbozyaka/tubefast/releases/latest) and unzip it.
 2. Move `Tubefast.app` to **Applications**.
-3. Materialfast is not notarized by Apple, so clear the download flag once before the first launch:
+3. Nimbo is not notarized by Apple, so clear the download flag once before the first launch:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Tubefast.app
@@ -117,13 +117,13 @@ Everything except your personal feed and your playlists works without an account
 - **Continue in browser** opens a supported Chromium- or Firefox-based browser window. Sign in to Google there. Chromium browsers close by themselves; with Firefox, close the whole browser window so the app can read the session.
 - **Paste your cookie** if the browser window is refused by Google. The dialog lists the three steps.
 
-If your Google account has more than one channel, such as a brand channel, the account row at the bottom of the sidebar reads **Switch channel** and picks which one Materialfast uses. The choice is kept for next time.
+If your Google account has more than one channel, such as a brand channel, the account row at the bottom of the sidebar reads **Switch channel** and picks which one Nimbo uses. The choice is kept for next time.
 
 Your session stays on your computer. It is protected with your Windows account on Windows, or stored in a file only your user can read on macOS and Linux, and is sent only to YouTube. Sign out removes it.
 
 ## Shortcuts
 
-`Ctrl` means `Cmd` on macOS, and `Alt` means `Option`. These shortcuts apply when Materialfast has keyboard focus and no text field is using it.
+`Ctrl` means `Cmd` on macOS, and `Alt` means `Option`. These shortcuts apply when Nimbo has keyboard focus and no text field is using it.
 
 | Key | Action |
 |---|---|
@@ -185,19 +185,19 @@ cargo test
 
 ## Good to know
 
-- **Materialfast is unofficial.** It is not affiliated with, endorsed by or sponsored by YouTube or Google. YouTube and YouTube Music are trademarks of Google LLC.
-- **It can break.** YouTube changes its internal API without notice. The settings that usually need changing live in one small file, [`clients.json`](clients.json). When playback fails, Materialfast fetches the current copy from this repository and tries again, so most breakages can be fixed for everyone without a new download. `tubefast --selftest` tells you which step failed.
+- **Nimbo is unofficial.** It is not affiliated with, endorsed by or sponsored by YouTube or Google. YouTube and YouTube Music are trademarks of Google LLC.
+- **It can break.** YouTube changes its internal API without notice. The settings that usually need changing live in one small file, [`clients.json`](clients.json). When playback fails, Nimbo fetches the current copy from this repository and tries again, so most breakages can be fixed for everyone without a new download. `tubefast --selftest` tells you which step failed.
 - **What it talks to.** YouTube, GitHub, and lrclib.net for lyrics. At start it reads `clients.json` and checks whether a newer release exists. A new version is downloaded only when you click **Update**, from this repository's releases, and is installed only if it matches the SHA-256 published with the release. Copies installed with Scoop are updated with `scoop update tubefast` instead. When you open the lyrics of a song that YouTube Music has no timed lyrics for, its title, its first artist and its length are sent to [lrclib.net](https://lrclib.net) to look for them there. With **Show on Discord** turned on, the title, artist, cover and position of the playing song are also handed to the Discord app on your computer. There is no telemetry.
-- **If your Discord status does not show,** open the gear menu: the line under the switch says whether Materialfast found Discord. It needs the Discord desktop app, not Discord in a browser, running on the same computer, and a song that is playing rather than paused. If both are fine, look in Discord's own settings under **Activity Privacy**: sharing your activity with others has to be on there. How soon other people see a change is up to Discord.
+- **If your Discord status does not show,** open the gear menu: the line under the switch says whether Nimbo found Discord. It needs the Discord desktop app, not Discord in a browser, running on the same computer, and a song that is playing rather than paused. If both are fine, look in Discord's own settings under **Activity Privacy**: sharing your activity with others has to be on there. How soon other people see a change is up to Discord.
 - **If it crashes,** the reason is written to `crash.log` next to your data (`%APPDATA%\tubefast\data` on Windows, `~/Library/Application Support/tubefast` on macOS, `~/.local/share/tubefast` on Linux). Attach it to your bug report. These paths use the historical `tubefast` ID so existing saves keep loading.
 - **Use it at your own risk.** YouTube's Terms of Service do not provide for third-party clients. Nobody can promise how YouTube treats accounts that use one. If that worries you, stay signed out.
 - **Audio quality** is Opus at about 160 kbps (variable bitrate) when YouTube offers it, otherwise 128 kbps AAC.
 
 ## Acknowledgements
 
-Materialfast began as **[Tubefast](https://github.com/yigitbozyaka/tubefast)** by [@yigitbozyaka](https://github.com/yigitbozyaka). The original project is the upstream foundation for this work, and its MIT license made it possible to continue and reshape it as Materialfast. Thank you for the code, the direction and the example.
+Nimbo began as **[Tubefast](https://github.com/yigitbozyaka/tubefast)** by [@yigitbozyaka](https://github.com/yigitbozyaka). The original project is the upstream foundation for this work, and its MIT license made it possible to continue and reshape it as Nimbo. Thank you for the code, the direction and the example.
 
-Materialfast exists because of **[Spotifast](https://github.com/crmne/spotifast)** by [@crmne](https://github.com/crmne). Spotifast showed that a streaming client can be a small native app instead of a browser in disguise. Materialfast takes the same idea and the same choices (Rust, egui, no browser engine) and applies them to YouTube Music. If you use Spotify, go and star it.
+Materialfast exists because of **[Spotifast](https://github.com/crmne/spotifast)** by [@crmne](https://github.com/crmne). Spotifast showed that a streaming client can be a small native app instead of a browser in disguise. Nimbo takes the same idea and the same choices (Rust, egui, no browser engine) and applies them to YouTube Music. If you use Spotify, go and star it.
 
 Built on [egui](https://github.com/emilk/egui), [Symphonia](https://github.com/pdeljanov/Symphonia), [rodio](https://github.com/RustAudio/rodio), `opus-decoder` and [ureq](https://github.com/algesten/ureq). Icons are [Phosphor](https://phosphoricons.com) (MIT). Typefaces are [Onest](https://fonts.google.com/specimen/Onest) and [Big Shoulders Display](https://fonts.google.com/specimen/Big+Shoulders+Display) (SIL Open Font License, texts in `assets/fonts`). Client parameters are kept in step with the research done by the [yt-dlp](https://github.com/yt-dlp/yt-dlp) project.
 

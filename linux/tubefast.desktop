@@ -1,11 +1,11 @@
 [Desktop Entry]
 Type=Application
-Name=Materialfast
+Name=Nimbo
 GenericName=Music Player
-Comment=Materialfast: YouTube Music, native and fast
+Comment=Nimbo: YouTube Music, native and fast
 Exec=tubefast
 Icon=tubefast
 Terminal=false
 Categories=AudioVideo;Audio;Player;
-Keywords=youtube;music;player;materialfast;tubefast;
+Keywords=youtube;music;player;nimbo;materialfast;tubefast;
 StartupWMClass=tubefast

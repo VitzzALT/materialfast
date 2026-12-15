@@ -1,4 +1,4 @@
-# Materialfast
+# Nimbo
 
 YouTube Music desktop client in Rust + egui (eframe 0.33, glow). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.90, edition 2024.
 
@@ -55,5 +55,5 @@ Big files: `ui.rs` (~2.9k lines), `ytm.rs` (~1.5k) and `app.rs` (~1.3k). Grep fo
 ## Releasing
 
 1. Bump `version` in `Cargo.toml`, run `cargo build` so `Cargo.lock` updates, add new features to the README table, check `RELEASE_NOTES.md`.
-2. PR titled `Materialfast X.Y.Z`, merge.
+2. PR titled `Nimbo X.Y.Z`, merge.
 3. Push tag `vX.Y.Z` on `master`. `.github/workflows/release.yml` builds all platforms, writes `SHA256SUMS.txt`, publishes the release. The in-app updater picks it up from `releases/latest`.

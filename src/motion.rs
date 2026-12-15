@@ -4,6 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -36,8 +37,8 @@ impl Cadence {
     }
 }
 
-fn schedule_interval(reduced_motion: bool, renderable: bool, cadence: Cadence) -> Option<Duration> {
-    if !renderable {
+fn schedule_interval(reduced_motion: bool, fast_mode: bool, renderable: bool, cadence: Cadence) -> Option<Duration> {
+    if !renderable || fast_mode {
         return None;
     }
     if reduced_motion && cadence != Cadence::SpectrumSample {
@@ -47,7 +48,7 @@ fn schedule_interval(reduced_motion: bool, renderable: bool, cadence: Cadence) -
 }
 
 pub fn schedule(ctx: &Context, cadence: Cadence) {
-    if let Some(interval) = schedule_interval(reduced(), renderable(ctx), cadence) {
+    if let Some(interval) = schedule_interval(reduced(), fast(), renderable(ctx), cadence) {
         ctx.request_repaint_after(interval);
     }
 }
@@ -66,6 +67,19 @@ static CLOCK: OnceLock<Mutex<Clock>> = OnceLock::new();
 static ACTIVITY: OnceLock<Mutex<Instant>> = OnceLock::new();
 static REDUCED: OnceLock<bool> = OnceLock::new();
 static WAVE_STATE: OnceLock<Mutex<Wave>> = OnceLock::new();
+static FAST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_fast(enabled: bool) {
+    FAST.store(enabled, Ordering::Relaxed);
+}
+
+pub fn fast() -> bool {
+    FAST.load(Ordering::Relaxed)
+}
+
+pub fn suppressed() -> bool {
+    reduced() || fast()
+}
 
 fn wave_state() -> &'static Mutex<Wave> {
     WAVE_STATE.get_or_init(|| Mutex::new(Wave { phase: 0.0, last: None }))
@@ -164,11 +178,11 @@ pub fn renderable(ctx: &Context) -> bool {
 }
 
 pub fn animating(ctx: &Context) -> bool {
-    !reduced() && renderable(ctx) && last_activity().lock().unwrap().elapsed() < IDLE_AFTER
+    !suppressed() && renderable(ctx) && last_activity().lock().unwrap().elapsed() < IDLE_AFTER
 }
 
 fn wave_visible(ctx: &Context) -> bool {
-    !reduced() && renderable(ctx)
+    !suppressed() && renderable(ctx)
 }
 
 pub fn clock(ctx: &Context) -> f32 {
@@ -203,7 +217,7 @@ fn advance_phase(phase: f32, step: f32, active: bool, level: f32) -> f32 {
 }
 
 pub fn wave_phase(ctx: &Context, active: bool, level: f32) -> f32 {
-    if reduced() {
+    if suppressed() {
         return 0.0;
     }
     let now = Instant::now();
@@ -280,13 +294,31 @@ mod tests {
 
     #[test]
     fn schedule_respects_reduced_motion_and_renderability() {
-        assert_eq!(schedule_interval(false, true, Cadence::Wave), Some(Duration::from_millis(60)));
-        assert_eq!(schedule_interval(false, true, Cadence::Frame), Some(FRAME));
-        assert_eq!(schedule_interval(false, false, Cadence::Wave), None);
-        assert_eq!(schedule_interval(true, true, Cadence::Wave), None);
-        assert_eq!(schedule_interval(true, true, Cadence::Frame), None);
-        assert_eq!(schedule_interval(true, true, Cadence::SpectrumSample), Some(SPECTRUM_SAMPLE));
-        assert_eq!(schedule_interval(true, false, Cadence::SpectrumSample), None);
+        assert_eq!(
+            schedule_interval(false, false, true, Cadence::Wave),
+            Some(Duration::from_millis(60))
+        );
+        assert_eq!(schedule_interval(false, false, true, Cadence::Frame), Some(FRAME));
+        assert_eq!(schedule_interval(false, false, false, Cadence::Wave), None);
+        assert_eq!(schedule_interval(true, false, true, Cadence::Wave), None);
+        assert_eq!(schedule_interval(true, false, true, Cadence::Frame), None);
+        assert_eq!(schedule_interval(true, false, true, Cadence::SpectrumSample), Some(SPECTRUM_SAMPLE));
+        assert_eq!(schedule_interval(true, false, false, Cadence::SpectrumSample), None);
+    }
+
+    fn suppressed_from(reduced_motion: bool, fast_mode: bool) -> bool {
+        reduced_motion || fast_mode
+    }
+
+    #[test]
+    fn fast_mode_suppresses_every_cadence_including_the_spectrum_sample() {
+        for cadence in [Cadence::Wave, Cadence::Active, Cadence::Frame, Cadence::SpectrumSample] {
+            assert_eq!(schedule_interval(false, true, true, cadence), None);
+            assert_eq!(schedule_interval(true, true, true, cadence), None);
+        }
+        assert!(suppressed_from(false, true));
+        assert!(suppressed_from(true, false));
+        assert!(!suppressed_from(false, false));
     }
 
     #[test]

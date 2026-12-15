@@ -338,7 +338,7 @@ pub fn unavailable() -> Option<&'static str> {
         None
     } else if wayland_session() {
         Some(
-            "This desktop does not offer global shortcuts on Wayland, so Materialfast cannot listen for hotkeys here. The media keys on your keyboard (play, pause, next, previous) still work.",
+            "This desktop does not offer global shortcuts on Wayland, so Nimbo cannot listen for hotkeys here. The media keys on your keyboard (play, pause, next, previous) still work.",
         )
     } else if std::env::var_os("DISPLAY").is_none() {
         Some("No X11 display was found")

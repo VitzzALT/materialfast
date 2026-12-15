@@ -673,7 +673,7 @@ pub fn sync(ctx: &Context, request: Request) -> u64 {
         };
     }
     let elapsed = transition.started.elapsed().as_secs_f32();
-    let progress = if crate::motion::reduced() {
+    let progress = if crate::motion::suppressed() {
         1.0
     } else {
         (elapsed / TRANSITION_TIME.as_secs_f32()).min(1.0)

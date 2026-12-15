@@ -266,6 +266,7 @@ pub struct Saved {
     pub spectrum_position: SpectrumPosition,
     pub dynamic_colors: bool,
     pub spectrum_visible: bool,
+    pub fast_mode: bool,
     pub album_artwork: bool,
     pub vinyl_visible: bool,
     pub vinyl_rotation: bool,
@@ -374,7 +375,7 @@ impl Default for Saved {
             lyrics_open: false,
             lyrics_romanized: false,
             lyrics_translated: false,
-            translation_language: "EN-US".to_owned(),
+            translation_language: translate::system_language(),
             mini_lyrics: true,
             mini_lyrics_position: MiniLyricsPosition::Stage,
             discord: false,
@@ -396,6 +397,7 @@ impl Default for Saved {
             spectrum_position: SpectrumPosition::Top,
             dynamic_colors: true,
             spectrum_visible: true,
+            fast_mode: false,
             album_artwork: true,
             vinyl_visible: true,
             vinyl_rotation: true,
@@ -546,6 +548,7 @@ pub enum Action {
     SpectrumPosition(SpectrumPosition),
     DynamicColors(bool),
     SpectrumVisible(bool),
+    FastMode(bool),
     AlbumArtwork(bool),
     VinylVisible(bool),
     VinylRotation(bool),
@@ -587,7 +590,7 @@ impl NewsSource {
     pub fn label(self) -> &'static str {
         match self {
             Self::Tubefast => "TubeFast (upstream)",
-            Self::Materialfast => "Materialfast",
+            Self::Materialfast => "Nimbo",
         }
     }
 
@@ -688,6 +691,7 @@ pub struct App {
     pub art: Art,
     pub history: Vec<Route>,
     pub at: usize,
+    pub nav_epoch: u64,
     pub pages: HashMap<Route, Load>,
     pub query: String,
     pub local_filter: String,
@@ -707,8 +711,8 @@ pub struct App {
     pub expanded: bool,
     pub lyrics: Option<(String, Words)>,
     pub translation: Option<(String, String, Translation)>,
-    translation_key: String,
-    translation_draft: String,
+    pub translation_key: String,
+    pub translation_draft: String,
     translations: HashMap<(String, String), Vec<Option<String>>>,
     pub title_bar: ui::TitleBar,
     pub saved: Saved,
@@ -747,6 +751,7 @@ impl App {
         saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
         saved.queue_width = usable_queue_width(saved.queue_width);
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
+        crate::motion::set_fast(saved.fast_mode);
         let yt = Arc::new(Client::new(saved.visitor.clone()));
         yt.set_session(auth::load());
         if !yt.signed_in() {
@@ -824,6 +829,7 @@ impl App {
             player: status,
             history: vec![Route::Home],
             at: 0,
+            nav_epoch: 0,
             pages: HashMap::new(),
             query: String::new(),
             local_filter: String::new(),
@@ -956,6 +962,48 @@ impl App {
         self.background(move |yt| {
             let found = yt.lyrics(&song, seconds);
             Some(Event::Lyrics(song.video_id, found))
+        });
+    }
+
+    fn look_up_translation(&mut self) {
+        let wanted = self.saved.lyrics_translated && self.saved.lyrics_open && self.expanded && !self.translation_key.is_empty();
+        if !wanted {
+            return;
+        }
+        let (video_id, lines) = match &self.lyrics {
+            Some((video_id, Words::Ready(lyrics))) => (
+                video_id.clone(),
+                lyrics.lines.iter().map(|(_, line)| line.clone()).collect::<Vec<_>>(),
+            ),
+            _ => return,
+        };
+        let target = self.saved.translation_language.clone();
+        if self
+            .translation
+            .as_ref()
+            .is_some_and(|(known, language, _)| *known == video_id && *language == target)
+        {
+            return;
+        }
+        if let Some(done) = self.translations.get(&(video_id.clone(), target.clone())) {
+            self.translation = Some((video_id, target, Translation::Ready(done.clone())));
+            return;
+        }
+        let key = self.translation_key.clone();
+        self.translation = Some((video_id.clone(), target.clone(), Translation::Loading));
+        self.background(move |yt| {
+            let found = match translate::read_cache(&video_id, &target, lines.len()) {
+                Some(stored) => Ok(stored),
+                None => {
+                    let texts: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    let fresh = translate::translate(&yt.agent, &key, &texts, &target);
+                    if let Ok(done) = &fresh {
+                        translate::write_cache(&video_id, &target, done);
+                    }
+                    fresh
+                }
+            };
+            Some(Event::Translation(video_id, target, found))
         });
     }
 
@@ -1208,6 +1256,7 @@ impl App {
         if *self.route() == route {
             return;
         }
+        self.nav_epoch = self.nav_epoch.wrapping_add(1);
         self.local_filter.clear();
         if matches!((self.route(), &route), (Route::Search(_), Route::Search(_))) {
             self.history[self.at] = route;
@@ -1220,6 +1269,9 @@ impl App {
     }
 
     fn step(&mut self, at: usize) {
+        if at != self.at {
+            self.nav_epoch = self.nav_epoch.wrapping_add(1);
+        }
         self.at = at;
         let route = self.route().clone();
         if let Route::Search(query) = &route {
@@ -1677,6 +1729,10 @@ impl App {
             Action::SpectrumPosition(position) => self.saved.spectrum_position = position,
             Action::DynamicColors(enabled) => self.saved.dynamic_colors = enabled,
             Action::SpectrumVisible(shown) => self.saved.spectrum_visible = shown,
+            Action::FastMode(enabled) => {
+                self.saved.fast_mode = enabled;
+                crate::motion::set_fast(enabled);
+            }
             Action::AlbumArtwork(shown) => self.saved.album_artwork = shown,
             Action::VinylVisible(shown) => self.saved.vinyl_visible = shown,
             Action::VinylRotation(enabled) => self.saved.vinyl_rotation = enabled,
@@ -1989,21 +2045,23 @@ impl App {
             Action::QueueWidth(width) => self.saved.queue_width = usable_queue_width(width),
             Action::TranslateLyrics(enabled) => {
                 self.saved.lyrics_translated = enabled;
-                if !enabled {
+                if matches!(self.translation, Some((_, _, Translation::Failed(_)))) {
                     self.translation = None;
                 }
             }
-            Action::TranslationLanguage(language) => {
-                self.saved.translation_language = language;
-                self.translation = None;
-            }
-            Action::TranslationKeyTyped(key) => {
-                self.translation_draft = key;
-            }
+            Action::TranslationLanguage(code) => self.saved.translation_language = code,
+            Action::TranslationKeyTyped(text) => self.translation_draft = text,
             Action::TranslationKeyKept => {
-                self.translation_key = self.translation_draft.trim().to_owned();
-                self.translation = None;
-                let _ = auth::store_translation_key(&self.translation_key);
+                let key = self.translation_draft.trim().to_owned();
+                if key != self.translation_key {
+                    match auth::store_translation_key(&key) {
+                        Ok(()) => {
+                            self.translation_key = key;
+                            self.translation = None;
+                        }
+                        Err(reason) => self.offer(reason, None, NOTICE_TIME),
+                    }
+                }
             }
             Action::BetaUpdates(enabled) => self.saved.beta_updates = enabled,
             Action::StayOnBeta => self.saved.beta_stay = true,
@@ -2169,7 +2227,7 @@ impl eframe::App for App {
         self.spectrum_view.sync(
             self.player.spectrum(),
             spectrum_visible,
-            crate::motion::reduced(),
+            crate::motion::suppressed(),
             active_playback,
             Instant::now(),
         );
@@ -2181,9 +2239,9 @@ impl eframe::App for App {
             .and_then(|current| self.saved.queue.get(current))
             .map(|item| self.saved.covers.of(item))
             .unwrap_or_default();
-        let vinyl_spin = self.saved.vinyl_rotation && !crate::motion::reduced();
+        let vinyl_spin = self.saved.vinyl_rotation && !crate::motion::suppressed();
         self.vinyl_view
-            .sync(cover, active_playback, vinyl_visible, vinyl_spin, crate::motion::reduced());
+            .sync(cover, active_playback, vinyl_visible, vinyl_spin, crate::motion::suppressed());
         self.vinyl_view.tick(ctx, vinyl_visible);
         if let Some(after) = self.drain(&mut playback) {
             ctx.request_repaint_after(after);
@@ -2198,6 +2256,7 @@ impl eframe::App for App {
         drop(playback);
         self.look_up_covers();
         self.look_up_lyrics();
+        self.look_up_translation();
         if self.playing() || self.player.loading() {
             ctx.request_repaint_after(PROGRESS_TICK);
         }

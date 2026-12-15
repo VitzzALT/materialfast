@@ -13,29 +13,29 @@ cd "$PROJECT_DIR"
 notify_error() {
   local msg="$1"
   if command -v notify-send >/dev/null 2>&1; then
-    notify-send -a "Materialfast (Dev)" -u critical "Materialfast (Dev) - Falha na compilação" "$msg" || true
+    notify-send -a "Nimbo (Dev)" -u critical "Nimbo (Dev) - Falha na compilação" "$msg" || true
   fi
   if command -v zenity >/dev/null 2>&1; then
-    zenity --error --title="Materialfast (Dev)" --text="$msg\n\nLog: $LOG_FILE" --width=500 >/dev/null 2>&1 || true
+    zenity --error --title="Nimbo (Dev)" --text="$msg\n\nLog: $LOG_FILE" --width=500 >/dev/null 2>&1 || true
     return 0
   fi
   if command -v kdialog >/dev/null 2>&1; then
-    kdialog --error "$msg\n\nLog: $LOG_FILE" --title "Materialfast (Dev)" >/dev/null 2>&1 || true
+    kdialog --error "$msg\n\nLog: $LOG_FILE" --title "Nimbo (Dev)" >/dev/null 2>&1 || true
     return 0
   fi
   if command -v gxmessage >/dev/null 2>&1; then
-    gxmessage -center -title "Materialfast (Dev)" "$msg\n\nLog: $LOG_FILE" >/dev/null 2>&1 || true
+    gxmessage -center -title "Nimbo (Dev)" "$msg\n\nLog: $LOG_FILE" >/dev/null 2>&1 || true
     return 0
   fi
   # Fallback: try opening terminal only if a terminal emulator is available.
   if command -v x-terminal-emulator >/dev/null 2>&1; then
-    x-terminal-emulator -e bash -lc "echo 'Materialfast (Dev) - Falha na compilação'; echo; cat '$LOG_FILE'; echo; echo 'Pressione Enter para fechar...'; read -r" >/dev/null 2>&1 || true
+    x-terminal-emulator -e bash -lc "echo 'Nimbo (Dev) - Falha na compilação'; echo; cat '$LOG_FILE'; echo; echo 'Pressione Enter para fechar...'; read -r" >/dev/null 2>&1 || true
   elif command -v xdg-open >/dev/null 2>&1; then
     xdg-open "$LOG_FILE" >/dev/null 2>&1 || true
   fi
 }
 
-echo "==> Materialfast (Dev): compilando em $PROJECT_DIR" > "$LOG_FILE"
+echo "==> Nimbo (Dev): compilando em $PROJECT_DIR" > "$LOG_FILE"
 echo "==> $(date -Is)" >> "$LOG_FILE"
 
 CARGO_BIN=""

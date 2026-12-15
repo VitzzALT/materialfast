@@ -1,7 +1,7 @@
-pub const RELATIVE: [f32; 5] = [0.75, 1.0, 1.25, 1.5, 2.0];
-pub const RELATIVE_MIN: f32 = 0.75;
+pub const RELATIVE: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+pub const RELATIVE_MIN: f32 = 0.5;
 pub const RELATIVE_MAX: f32 = 2.0;
-const ABSOLUTE_MIN: f32 = 0.75;
+const ABSOLUTE_MIN: f32 = 0.5;
 const ABSOLUTE_GRID: [f32; 6] = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0];
 const ABSOLUTE_MAX: f32 = 3.0;
 pub const UNKNOWN_FIT: f32 = 2.0;
@@ -121,6 +121,8 @@ mod tests {
         assert_eq!(compose(1.0, Some(1.5), 3.6), 1.5);
         assert_eq!(compose(1.0, Some(2.0), 3.6), 2.0);
         assert_eq!(compose(1.0, Some(0.75), 3.6), 0.75);
+        assert_eq!(compose(1.0, Some(0.5), 3.6), 0.5);
+        assert_eq!(compose(2.0, Some(0.5), 3.6), 1.0);
     }
 
     #[test]
@@ -136,6 +138,8 @@ mod tests {
     #[test]
     fn saved_scales_out_of_range_are_clamped() {
         assert_eq!(sanitized(0.0), Some(RELATIVE_MIN));
+        assert_eq!(sanitized(0.5), Some(0.5));
+        assert_eq!(sanitized(0.25), Some(RELATIVE_MIN));
         assert_eq!(sanitized(50.0), Some(RELATIVE_MAX));
         assert_eq!(sanitized(1.25), Some(1.25));
         assert_eq!(sanitized(f32::NAN), None);

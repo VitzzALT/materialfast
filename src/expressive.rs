@@ -588,7 +588,7 @@ pub fn spring_hashed<T: Hash>(ctx: &egui::Context, id: Id, key: &T, target: f32,
 }
 
 pub fn spring(ctx: &egui::Context, id: Id, target: f32, settings: Spring) -> f32 {
-    spring_with(ctx, id, target, settings, crate::motion::reduced())
+    spring_with(ctx, id, target, settings, crate::motion::suppressed())
 }
 
 fn spring_with(ctx: &egui::Context, id: Id, target: f32, settings: Spring, reduced: bool) -> f32 {

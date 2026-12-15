@@ -15,8 +15,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Materialfast</string>
-    <key>CFBundleDisplayName</key><string>Materialfast</string>
+    <key>CFBundleName</key><string>Nimbo</string>
+    <key>CFBundleDisplayName</key><string>Nimbo</string>
     <key>CFBundleIdentifier</key><string>com.yigitbozyaka.tubefast</string>
     <key>CFBundleExecutable</key><string>tubefast</string>
     <key>CFBundleIconFile</key><string>icon</string>
