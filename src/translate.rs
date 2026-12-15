@@ -66,7 +66,7 @@ impl Failure {
             Failure::Busy => "DeepL is busy. Turn the translation off and on to try again.".to_owned(),
             Failure::Network => "Could not reach DeepL. Turn the translation off and on to try again.".to_owned(),
             Failure::Refused(status) => format!("DeepL answered with an error ({status})."),
-            Failure::Unreadable => "DeepL sent an answer Tubefast could not read.".to_owned(),
+            Failure::Unreadable => "DeepL sent an answer Nimbo could not read.".to_owned(),
         }
     }
 }

@@ -143,8 +143,24 @@ fn snap_name(program: &Path, head: impl Fn(&Path) -> Option<String>) -> Option<S
     (wrapper.starts_with("#!") && wrapper.contains("snap")).then(|| name.to_owned())
 }
 
+fn signin_leaf(current: &str) -> String {
+    let suffix = current.strip_prefix("nimbo").or_else(|| current.strip_prefix("tubefast"));
+    let valid = match suffix {
+        Some(suffix) => match suffix.strip_prefix('-') {
+            None => suffix.is_empty(),
+            Some(name) => !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        },
+        None => false,
+    };
+    if valid {
+        format!("tubefast-signin-tubefast{}", suffix.unwrap())
+    } else {
+        format!("tubefast-signin-{current}")
+    }
+}
+
 fn profile_leaf() -> String {
-    format!("tubefast-signin-{}", app_id())
+    signin_leaf(app_id())
 }
 
 fn sign_in_profile(program: &Path, home: Option<PathBuf>, default: PathBuf, head: impl Fn(&Path) -> Option<String>) -> PathBuf {
@@ -1228,6 +1244,18 @@ exec /snap/bin/firefox \"$@\"";
         assert_eq!(plain, default());
         let wrapper = sign_in_profile(Path::new("/usr/bin/chromium-browser"), home(), default(), files);
         assert_eq!(wrapper, PathBuf::from("/home/me/snap/chromium/common").join(&leaf));
+    }
+
+    #[test]
+    fn freezes_the_sign_in_profile_leaf_across_the_identity_flip() {
+        assert_eq!(signin_leaf("tubefast"), "tubefast-signin-tubefast");
+        assert_eq!(signin_leaf("nimbo"), "tubefast-signin-tubefast");
+        assert_eq!(signin_leaf("tubefast-dev"), "tubefast-signin-tubefast-dev");
+        assert_eq!(signin_leaf("nimbo-dev"), "tubefast-signin-tubefast-dev");
+        assert_eq!(signin_leaf("tubefast-work_1"), "tubefast-signin-tubefast-work_1");
+        assert_eq!(signin_leaf("nimbo-work_1"), "tubefast-signin-tubefast-work_1");
+        assert_eq!(signin_leaf("tubefast-a-b-c"), "tubefast-signin-tubefast-a-b-c");
+        assert_eq!(signin_leaf("nimbo-a-b-c"), "tubefast-signin-tubefast-a-b-c");
     }
 
     #[test]

@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Nimbo";
 pub const VERSION: &str = env!("TUBEFAST_VERSION");
-const APP_ID: &str = "tubefast";
+const APP_ID: &str = "nimbo";
 const CRASH_LOG: &str = "crash.log";
 const CRASH_LOG_BYTES: u64 = 64 * 1024;
 const PROFILE_FLAG: &str = "--profile";
