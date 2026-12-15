@@ -1055,7 +1055,8 @@ mod tests {
 
     #[test]
     fn reads_every_expressive_color_role() {
-        let source = std::fs::read_to_string(std::env::var("HOME").unwrap() + "/.cache/hypryou/colors/colors.json");
+        let Ok(home) = std::env::var("HOME") else { return };
+        let source = std::fs::read_to_string(home + "/.cache/hypryou/colors/colors.json");
         let Ok(source) = source else { return };
         let Some(palette) = parse(&source) else { return };
         assert_ne!(palette.primary_container, palette.accent);

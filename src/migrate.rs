@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 const OLD_ID: &str = "tubefast";
 const NEW_ID: &str = "nimbo";
 const MARKER: &str = ".nimbo-migrated";
+const CLAIM: &str = ".nimbo-claim";
 const MARKER_VERSION: &str = "1";
 const APP_RON: &str = "app.ron";
 const SKIPPED_SUFFIXES: [&str; 3] = [".lock", ".tmp", ".partial"];
@@ -110,6 +111,7 @@ pub fn migrate(old_dir: &Path, new_dir: &Path) -> Result<Report, String> {
         .ok_or_else(|| format!("no parent for {}", new_dir.display()))?
         .to_path_buf();
     clean_staging(&parent, new_dir)?;
+    discard_stale_claim(new_dir)?;
     let staging = staging_dir(new_dir).ok_or_else(|| format!("no parent for {}", new_dir.display()))?;
 
     let mut skipped = Vec::new();
@@ -172,7 +174,7 @@ fn inspect_destination(new_dir: &Path) -> Result<DestState, String> {
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Ok(DestState::Suspect);
     }
-    if dir_is_empty(new_dir)? {
+    if dest_is_effectively_empty(new_dir)? {
         return Ok(DestState::Empty);
     }
     if valid_destination(new_dir) {
@@ -430,16 +432,82 @@ fn publish_into_empty(staging: &Path, new_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn publish_by_claim(staging: &Path, new_dir: &Path) -> Result<Outcome, String> {
-    match fs::create_dir(new_dir) {
+fn create_claim(new_dir: &Path) -> Result<Option<PathBuf>, String> {
+    let claim = new_dir.join(CLAIM);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(&claim) {
+        Ok(file) => {
+            file.sync_all()
+                .map_err(|error| format!("could not sync {}: {error}", claim.display()))?;
+            Ok(Some(claim))
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(None),
+        Err(error) => Err(format!("could not create {}: {error}", claim.display())),
+    }
+}
+
+fn dest_is_effectively_empty(new_dir: &Path) -> Result<bool, String> {
+    let entries = fs::read_dir(new_dir).map_err(|error| format!("could not read {}: {error}", new_dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read {}: {error}", new_dir.display()))?;
+        if entry.file_name().to_string_lossy() != CLAIM {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn discard_stale_claim(new_dir: &Path) -> Result<(), String> {
+    let claim = new_dir.join(CLAIM);
+    if fs::symlink_metadata(&claim).is_err() {
+        return Ok(());
+    }
+    if dest_is_effectively_empty(new_dir)? {
+        remove_path(&claim)?;
+        if fs::symlink_metadata(&claim).is_ok() {
+            return Err(format!("could not clean stale claim {}", claim.display()));
+        }
+    }
+    Ok(())
+}
+
+fn claim_and_publish(staging: &Path, new_dir: &Path) -> Result<Outcome, String> {
+    let token = match create_claim(new_dir) {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+            let _ = fs::remove_dir_all(staging);
+            return match inspect_destination(new_dir)? {
+                DestState::Valid => Ok(Outcome::AlreadyThere),
+                _ => Ok(Outcome::SuspectDestination),
+            };
+        }
+        Err(error) => return Err(error),
+    };
+    match publish_into_empty(staging, new_dir) {
         Ok(()) => {
-            publish_into_empty(staging, new_dir)?;
             sync_dir(new_dir);
             if let Some(parent) = new_dir.parent() {
                 sync_dir(parent);
             }
+            let _ = fs::remove_file(&token);
             Ok(Outcome::Migrated)
         }
+        Err(error) => {
+            let _ = fs::remove_file(&token);
+            Err(error)
+        }
+    }
+}
+
+fn publish_by_claim(staging: &Path, new_dir: &Path) -> Result<Outcome, String> {
+    match fs::create_dir(new_dir) {
+        Ok(()) => claim_and_publish(staging, new_dir),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => match inspect_destination(new_dir)? {
             DestState::Valid => {
                 let _ = fs::remove_dir_all(staging);
@@ -449,14 +517,7 @@ fn publish_by_claim(staging: &Path, new_dir: &Path) -> Result<Outcome, String> {
                 let _ = fs::remove_dir_all(staging);
                 Ok(Outcome::SuspectDestination)
             }
-            DestState::Empty => {
-                publish_into_empty(staging, new_dir)?;
-                sync_dir(new_dir);
-                if let Some(parent) = new_dir.parent() {
-                    sync_dir(parent);
-                }
-                Ok(Outcome::Migrated)
-            }
+            DestState::Empty => claim_and_publish(staging, new_dir),
             DestState::Absent => Err(format!("destination {} vanished during publication", new_dir.display())),
         },
         Err(error) => Err(format!("could not claim {}: {error}", new_dir.display())),
@@ -866,6 +927,39 @@ mod tests {
     }
 
     #[test]
+    fn a_claim_token_held_by_another_publisher_blocks_publication_without_being_removed() {
+        let base = scratch("claimheld");
+        let new = base.join("nimbo");
+        fs::create_dir_all(&new).unwrap();
+        write(&new.join(CLAIM), "");
+        let staging = prepared_staging(&base);
+
+        assert_eq!(publish_by_claim(&staging, &new).unwrap(), Outcome::SuspectDestination);
+        assert!(new.join(CLAIM).exists());
+        assert!(!new.join("app.ron").exists());
+        assert!(!staging.exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn entrywise_failure_removes_only_the_claim_token_it_created() {
+        let base = scratch("claimrollback");
+        let new = base.join("nimbo");
+        let staging = base.join(".nimbo.partial");
+        write(&staging.join("a.txt"), "ours");
+        write(&staging.join("b.txt"), "ours");
+        write(&staging.join(MARKER), "marker");
+        write(&new.join("b.txt").join("keep.txt"), "pre-existing");
+
+        assert!(claim_and_publish(&staging, &new).is_err());
+        assert!(!new.join(CLAIM).exists());
+        assert_eq!(fs::read_to_string(new.join("b.txt").join("keep.txt")).unwrap(), "pre-existing");
+        assert!(!new.join("a.txt").exists());
+        assert!(!new.join(MARKER).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn entrywise_failure_rolls_back_without_touching_preexisting_entries() {
         let base = scratch("rollback");
         let new = base.join("nimbo");
@@ -884,34 +978,37 @@ mod tests {
 
     #[test]
     fn two_publishers_racing_to_one_destination_produce_exactly_one_winner() {
-        let base = scratch("race");
-        let new = base.join("nimbo");
-        let mut stagings = Vec::new();
-        for name in [".staging-a", ".staging-b"] {
-            let staging = base.join(name);
-            write(&staging.join("app.ron"), VALID_RON);
-            write_marker(&staging, &base.join("tubefast"), &new).unwrap();
-            stagings.push(staging);
-        }
-        let (left, right) = (&stagings[0], &stagings[1]);
-        let outcomes = std::thread::scope(|scope| {
-            let first = scope.spawn(|| publish(left, &new));
-            let second = scope.spawn(|| publish(right, &new));
-            [first.join().unwrap(), second.join().unwrap()]
-        });
-        let mut migrated = 0;
-        for outcome in outcomes {
-            match outcome.unwrap() {
-                Outcome::Migrated => migrated += 1,
-                Outcome::AlreadyThere | Outcome::SuspectDestination => {}
-                other => panic!("unexpected race outcome: {other:?}"),
+        for round in 0..8 {
+            let base = scratch(&format!("race{round}"));
+            let new = base.join("nimbo");
+            let mut stagings = Vec::new();
+            for name in [".staging-a", ".staging-b"] {
+                let staging = base.join(name);
+                write(&staging.join("app.ron"), VALID_RON);
+                write_marker(&staging, &base.join("tubefast"), &new).unwrap();
+                stagings.push(staging);
             }
+            let (left, right) = (&stagings[0], &stagings[1]);
+            let outcomes = std::thread::scope(|scope| {
+                let first = scope.spawn(|| publish(left, &new));
+                let second = scope.spawn(|| publish(right, &new));
+                [first.join().unwrap(), second.join().unwrap()]
+            });
+            let mut migrated = 0;
+            for outcome in outcomes {
+                match outcome.unwrap() {
+                    Outcome::Migrated => migrated += 1,
+                    Outcome::AlreadyThere | Outcome::SuspectDestination => {}
+                    other => panic!("unexpected race outcome: {other:?}"),
+                }
+            }
+            assert_eq!(migrated, 1, "round {round}");
+            assert!(valid_destination(&new), "round {round}");
+            assert!(!new.join(CLAIM).exists(), "round {round}");
+            assert!(!stagings[0].exists());
+            assert!(!stagings[1].exists());
+            let _ = fs::remove_dir_all(&base);
         }
-        assert_eq!(migrated, 1);
-        assert!(valid_destination(&new));
-        assert!(!stagings[0].exists());
-        assert!(!stagings[1].exists());
-        let _ = fs::remove_dir_all(&base);
     }
 
     #[cfg(target_os = "linux")]
