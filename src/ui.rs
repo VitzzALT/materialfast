@@ -8865,6 +8865,22 @@ fn notice(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         });
 }
 
+fn notes_bullets(ui: &mut Ui, notes: &[String]) {
+    for note in notes {
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            let (dot, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+            ui.painter()
+                .circle_filled(pos2(dot.left() + 4.0, dot.center().y), 3.0, theme::primary());
+            ui.vertical(|ui| {
+                ui.set_width((ui.available_width() - 8.0).max(120.0));
+                ui.label(RichText::new(note).font(sans(14.0)).color(theme::text()).line_height(Some(22.0)));
+            });
+        });
+        ui.add_space(8.0);
+    }
+}
+
 fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
     if !app.notes_open {
         return;
@@ -8917,21 +8933,26 @@ fn release_notes(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
                 .auto_shrink([false, false])
                 .max_height(ui.available_height().max(120.0))
                 .show(ui, |ui| {
-                    if app.notes.is_empty() {
+                    if app.notes.is_empty() && app.history_notes.is_empty() {
                         paragraph(ui, "No release notes available for this build.", sans(14.0), theme::muted(), 3);
                     } else {
-                        for note in &app.notes {
-                            ui.horizontal(|ui| {
-                                ui.add_space(2.0);
-                                let (dot, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
-                                ui.painter()
-                                    .circle_filled(pos2(dot.left() + 4.0, dot.center().y), 3.0, theme::primary());
-                                ui.vertical(|ui| {
-                                    ui.set_width((ui.available_width() - 8.0).max(120.0));
-                                    ui.label(RichText::new(note).font(sans(14.0)).color(theme::text()).line_height(Some(22.0)));
-                                });
-                            });
-                            ui.add_space(8.0);
+                        notes_bullets(ui, &app.notes);
+                        if !app.history_notes.is_empty() {
+                            ui.separator();
+                            ui.add_space(12.0);
+                            ui.label(
+                                RichText::new("From the original Tubefast project")
+                                    .font(bold(16.0))
+                                    .color(theme::text()),
+                            );
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new("Highlights from earlier Tubefast releases, kept for reference.")
+                                    .font(sans(13.5))
+                                    .color(theme::muted()),
+                            );
+                            ui.add_space(12.0);
+                            notes_bullets(ui, &app.history_notes);
                         }
                     }
                 });

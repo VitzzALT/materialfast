@@ -36,6 +36,7 @@ const SEARCH_DEBOUNCE: Duration = Duration::from_millis(350);
 const NOTICE_TIME: Duration = Duration::from_secs(6);
 const UPDATE_NOTICE_TIME: Duration = Duration::from_secs(20);
 const RELEASE_NOTES: &str = include_str!("../RELEASE_NOTES.md");
+const HISTORY_NOTES: &str = include_str!("../HISTORY_NOTES.md");
 const LATEST_RELEASE: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 const PROGRESS_TICK: Duration = Duration::from_millis(250);
 const HOME_SEEDS: usize = 3;
@@ -669,6 +670,7 @@ pub struct App {
     #[cfg(all(unix, not(target_os = "macos")))]
     pub layer_overlay: std::cell::OnceCell<Option<crate::overlay_wayland::Handle>>,
     pub notes: Vec<String>,
+    pub history_notes: Vec<String>,
     pub notes_open: bool,
     restart: Option<PathBuf>,
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -805,6 +807,7 @@ impl App {
             #[cfg(all(unix, not(target_os = "macos")))]
             layer_overlay: std::cell::OnceCell::new(),
             notes: release_notes(RELEASE_NOTES),
+            history_notes: release_notes(HISTORY_NOTES),
             notes_open: fresh_version,
             restart: None,
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -2278,6 +2281,23 @@ fn release_notes(text: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_original_tubefast_notes_as_history() {
+        let history = release_notes(HISTORY_NOTES);
+        assert_eq!(history.len(), 42);
+        assert!(history[0].starts_with("Signing in with Firefox"));
+        assert!(
+            history
+                .iter()
+                .any(|note| note == "The app is now called Materialfast everywhere its name appears.")
+        );
+        assert!(
+            !release_notes(RELEASE_NOTES)
+                .iter()
+                .any(|note| note.starts_with("Signing in with Firefox"))
+        );
+    }
 
     #[test]
     fn only_firefox_asks_before_signing_in() {
