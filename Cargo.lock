@@ -2073,6 +2073,48 @@ dependencies = [
 ]
 
 [[package]]
+name = "nimbo"
+version = "0.12.0"
+dependencies = [
+ "ashpd",
+ "async-channel",
+ "base64",
+ "block2 0.6.2",
+ "chrono",
+ "eframe",
+ "egui-phosphor",
+ "futures-lite",
+ "global-hotkey",
+ "glutin",
+ "image",
+ "ksni",
+ "libc",
+ "memmap2",
+ "mpris-server",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "objc2-media-player",
+ "opus-decoder",
+ "raw-window-handle",
+ "ring",
+ "rodio",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit 0.20.0",
+ "symphonia",
+ "tray-icon",
+ "ureq",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
+ "winit",
+ "winresource",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3542,48 +3584,6 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
-
-[[package]]
-name = "tubefast"
-version = "0.12.0"
-dependencies = [
- "ashpd",
- "async-channel",
- "base64",
- "block2 0.6.2",
- "chrono",
- "eframe",
- "egui-phosphor",
- "futures-lite",
- "global-hotkey",
- "glutin",
- "image",
- "ksni",
- "libc",
- "memmap2",
- "mpris-server",
- "objc2 0.6.5",
- "objc2-app-kit 0.3.2",
- "objc2-foundation 0.3.2",
- "objc2-media-player",
- "opus-decoder",
- "raw-window-handle",
- "ring",
- "rodio",
- "serde",
- "serde_json",
- "smithay-client-toolkit 0.20.0",
- "symphonia",
- "tray-icon",
- "ureq",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "windows 0.61.3",
- "windows-sys 0.61.2",
- "winit",
- "winresource",
-]
 
 [[package]]
 name = "type-map"

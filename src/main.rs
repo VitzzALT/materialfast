@@ -35,7 +35,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const APP_NAME: &str = "Nimbo";
-pub const VERSION: &str = env!("TUBEFAST_VERSION");
+pub const VERSION: &str = env!("NIMBO_VERSION");
 const APP_ID: &str = "nimbo";
 const CRASH_LOG: &str = "crash.log";
 const CRASH_LOG_BYTES: u64 = 64 * 1024;

@@ -4,16 +4,16 @@ use std::process::Command;
 
 pub const UPDATED_FLAG: &str = "--updated";
 const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download");
-const PROGRAM: &str = "tubefast.exe";
-const LINUX_PROGRAM: &str = "tubefast-linux-x64";
-const LINUX_APPIMAGE: &str = "Tubefast-x86_64.AppImage";
-const MACOS_ARCHIVE: &str = "tubefast-macos-universal.zip";
-const MACOS_BUNDLE: &str = "Tubefast.app";
-const WRITE_PROBE: &str = ".tubefast-write-probe";
+const PROGRAM: &str = "nimbo.exe";
+const LINUX_PROGRAM: &str = "nimbo-linux-x64";
+const LINUX_APPIMAGE: &str = "Nimbo-x86_64.AppImage";
+const MACOS_ARCHIVE: &str = "nimbo-macos-universal.zip";
+const MACOS_BUNDLE: &str = "Nimbo.app";
+const WRITE_PROBE: &str = ".nimbo-write-probe";
 const CHECKSUMS: &str = "SHA256SUMS.txt";
 const PROGRAM_BYTES: u64 = 64 * 1024 * 1024;
 const SCOOP_FOLDER: &str = "\\scoop\\apps\\";
-const SCOOP_COMMAND: &str = "scoop update tubefast";
+const SCOOP_COMMAND: &str = "scoop update nimbo";
 
 pub enum Plan {
     InPlace,
@@ -232,28 +232,25 @@ mod tests {
     #[test]
     fn reads_only_a_complete_checksum_for_the_named_file() {
         let good = "f".repeat(64);
-        let list = format!(
-            "{}  tubefast-windows-x64.zip\n{good} *tubefast.exe\nshort  tubefast.exe\n",
-            "a".repeat(64)
-        );
-        assert_eq!(listed_checksum(&list, "tubefast.exe"), Some(good.as_str()));
+        let list = format!("{}  nimbo-windows-x64.zip\n{good} *nimbo.exe\nshort  nimbo.exe\n", "a".repeat(64));
+        assert_eq!(listed_checksum(&list, "nimbo.exe"), Some(good.as_str()));
         assert_eq!(listed_checksum(&list, "missing.exe"), None);
-        assert_eq!(listed_checksum("abc  tubefast.exe", "tubefast.exe"), None);
+        assert_eq!(listed_checksum("abc  nimbo.exe", "nimbo.exe"), None);
     }
 
     #[test]
     fn finds_the_app_bundle_only_around_the_program() {
-        let inside = Path::new("/Applications/Tubefast.app/Contents/MacOS/tubefast");
-        assert_eq!(app_bundle(inside), Some(Path::new("/Applications/Tubefast.app")));
-        assert_eq!(app_bundle(Path::new("/home/me/.local/bin/tubefast")), None);
-        assert_eq!(app_bundle(Path::new("/Users/me/target/release/tubefast")), None);
+        let inside = Path::new("/Applications/Nimbo.app/Contents/MacOS/nimbo");
+        assert_eq!(app_bundle(inside), Some(Path::new("/Applications/Nimbo.app")));
+        assert_eq!(app_bundle(Path::new("/home/me/.local/bin/nimbo")), None);
+        assert_eq!(app_bundle(Path::new("/Users/me/target/release/nimbo")), None);
     }
 
     #[test]
     fn installs_a_verified_download_and_refuses_a_tampered_one() {
-        let folder = std::env::temp_dir().join(format!("tubefast-update-test-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("nimbo-update-test-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let (program, fresh) = (folder.join("Tubefast.exe"), folder.join("Tubefast.new"));
+        let (program, fresh) = (folder.join("Nimbo.exe"), folder.join("Nimbo.new"));
         std::fs::write(&program, b"the running version").unwrap();
         let agent = ureq::agent();
 
@@ -265,7 +262,7 @@ mod tests {
         download(&agent, &serve(sha256(NEW_PROGRAM)), PROGRAM, &fresh).unwrap();
         swap(&program, &fresh).unwrap();
         assert_eq!(std::fs::read(&program).unwrap(), NEW_PROGRAM);
-        assert_eq!(std::fs::read(folder.join("Tubefast.old")).unwrap(), b"the running version");
+        assert_eq!(std::fs::read(folder.join("Nimbo.old")).unwrap(), b"the running version");
         assert!(!fresh.exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }

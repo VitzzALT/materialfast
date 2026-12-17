@@ -24,15 +24,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist/licenses | Out-Null
-          Copy-Item target/release/tubefast.exe, README.md, LICENSE dist/
+          Copy-Item target/release/nimbo.exe, README.md, LICENSE dist/
           Copy-Item assets/fonts/OFL-*.txt dist/licenses/
-          Compress-Archive -Path dist/* -DestinationPath tubefast-windows-x64.zip
-          Copy-Item target/release/tubefast.exe tubefast.exe
+          Compress-Archive -Path dist/* -DestinationPath nimbo-windows-x64.zip
+          Copy-Item target/release/nimbo.exe nimbo.exe
       - name: Write the Scoop manifest
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}".TrimStart("v")
-          $hash = (Get-FileHash tubefast-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          $hash = (Get-FileHash nimbo-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           $manifest = @"
           {
               "version": "$version",
@@ -41,27 +41,27 @@ jobs:
               "license": "MIT",
               "architecture": {
                   "64bit": {
-                      "url": "https://github.com/${{ github.repository }}/releases/download/v$version/tubefast-windows-x64.zip",
+                      "url": "https://github.com/${{ github.repository }}/releases/download/v$version/nimbo-windows-x64.zip",
                       "hash": "$hash"
                   }
               },
-              "bin": "tubefast.exe",
-              "shortcuts": [["tubefast.exe", "Nimbo"]]
+              "bin": "nimbo.exe",
+              "shortcuts": [["nimbo.exe", "Nimbo"]]
           }
           "@
-          [System.IO.File]::WriteAllText("$PWD/tubefast.json", $manifest + "`n")
+          [System.IO.File]::WriteAllText("$PWD/nimbo.json", $manifest + "`n")
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            tubefast-windows-x64.zip
-            tubefast.exe
+            nimbo-windows-x64.zip
+            nimbo.exe
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: |
-            tubefast-windows-x64.zip
-            tubefast.exe
-            tubefast.json
+            nimbo-windows-x64.zip
+            nimbo.exe
+            nimbo.json
 
   macos:
     runs-on: macos-latest
@@ -77,16 +77,16 @@ jobs:
       - run: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
       - name: Package
         run: |
-          lipo -create -output tubefast target/aarch64-apple-darwin/release/tubefast target/x86_64-apple-darwin/release/tubefast
-          macos/bundle.sh tubefast .
-          ditto -c -k --keepParent Tubefast.app tubefast-macos-universal.zip
+          lipo -create -output nimbo target/aarch64-apple-darwin/release/nimbo target/x86_64-apple-darwin/release/nimbo
+          macos/bundle.sh nimbo .
+          ditto -c -k --keepParent Nimbo.app nimbo-macos-universal.zip
       - uses: actions/attest-build-provenance@v2
         with:
-          subject-path: tubefast-macos-universal.zip
+          subject-path: nimbo-macos-universal.zip
       - uses: actions/upload-artifact@v4
         with:
           name: macos
-          path: tubefast-macos-universal.zip
+          path: nimbo-macos-universal.zip
 
   linux:
     # The oldest supported runner, so the binary runs on any distribution with glibc 2.35 or newer.
@@ -110,21 +110,21 @@ jobs:
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          linux/package.sh target/release/tubefast .
-          cp target/release/tubefast tubefast-linux-x64
+          linux/package.sh target/release/nimbo .
+          cp target/release/nimbo nimbo-linux-x64
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: |
-            tubefast-linux-x64
-            tubefast-linux-x64.tar.gz
-            Tubefast-x86_64.AppImage
+            nimbo-linux-x64
+            nimbo-linux-x64.tar.gz
+            Nimbo-x86_64.AppImage
       - uses: actions/upload-artifact@v4
         with:
           name: linux
           path: |
-            tubefast-linux-x64
-            tubefast-linux-x64.tar.gz
-            Tubefast-x86_64.AppImage
+            nimbo-linux-x64
+            nimbo-linux-x64.tar.gz
+            Nimbo-x86_64.AppImage
 
   publish:
     needs: [windows, macos, linux]
