@@ -20,7 +20,7 @@ pub enum Family {
     Chromium,
     Firefox,
 }
-const BROWSERS: [(Family, &str, &str, &str); 14] = [
+const BROWSERS: [(Family, &str, &str, &str); 16] = [
     (
         Family::Chromium,
         "Edge",
@@ -42,6 +42,8 @@ const BROWSERS: [(Family, &str, &str, &str); 14] = [
         "LocalAppData",
         r"BraveSoftware\Brave-Browser\Application\brave.exe",
     ),
+    (Family::Chromium, "Helium", "ProgramFiles", r"Helium\helium.exe"),
+    (Family::Chromium, "Helium", "LocalAppData", r"Programs\Helium\helium.exe"),
     (Family::Chromium, "Opera GX", "LocalAppData", r"Programs\Opera GX\opera.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles", r"Mozilla Firefox\firefox.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles(x86)", r"Mozilla Firefox\firefox.exe"),
