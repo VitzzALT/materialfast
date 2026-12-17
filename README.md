@@ -7,25 +7,38 @@
 <p align="center"><strong>YouTube Music, native and fast.</strong><br>A native desktop player for Windows, macOS and Linux, built with Rust and egui. No browser engine inside.</p>
 
 <p align="center">
-  <a href="https://github.com/yigitbozyaka/tubefast/releases/latest"><strong>Download</strong></a> ·
+  <a href="https://github.com/VitzzALT/materialfast/releases/latest"><strong>Download</strong></a> ·
   <a href="#what-you-get">Features</a> ·
   <a href="#build-from-source">Build from source</a> ·
   <a href="CONTRIBUTING.md">Contribute</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/yigitbozyaka/tubefast/actions/workflows/ci.yml"><img src="https://github.com/yigitbozyaka/tubefast/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-  <a href="https://github.com/yigitbozyaka/tubefast/releases/latest"><img src="https://img.shields.io/github/v/release/yigitbozyaka/tubefast" alt="Latest release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/yigitbozyaka/tubefast" alt="MIT license"></a>
+  <a href="https://github.com/VitzzALT/materialfast/actions/workflows/ci.yml"><img src="https://github.com/VitzzALT/materialfast/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/VitzzALT/materialfast/releases/latest"><img src="https://img.shields.io/github/v/release/VitzzALT/materialfast" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/VitzzALT/materialfast" alt="MIT license"></a>
 </p>
 
 ![Nimbo playing a track, with the home feed in the middle and the queue on the right](docs/home.png)
 
 Nimbo is a native YouTube Music desktop player built with Rust and [egui](https://github.com/emilk/egui). It uses [eframe](https://github.com/emilk/egui/tree/master/crates/eframe) and glow to draw its own interface, talks to YouTube Music directly and decodes audio locally. There is no Chromium or WebView embedded in the app.
 
-The app name is Nimbo. The public repository, Rust package, storage ID and compiled executable still use the historical `tubefast` name, so links, commands and download filenames below intentionally keep it.
+Nimbo is an independent project built on the original Tubefast codebase (see [Acknowledgements](#acknowledgements)). The package and executable are named `nimbo`, and releases are published in this repository. If you already used Tubefast, your library and sign-in are migrated automatically on the first run, and the old data folder is left in place.
 
-![Nimbo from cold start to synced lyrics: the home feed, a search, a song playing, and the lyrics following it](docs/demo.gif)
+<table>
+  <tr>
+    <td><img src="docs/search-results.png" alt="Searching for Daft Punk: the artist on top, top songs and albums below"></td>
+    <td><img src="docs/now-playing.png" alt="Now playing with the queue beside the cover art"></td>
+    <td><img src="docs/now-playing-lyrics.png" alt="Synced lyrics following the current line beside the cover art"></td>
+  </tr>
+  <tr>
+    <td align="center">Search</td>
+    <td align="center">Now playing and queue</td>
+    <td align="center">Synced lyrics</td>
+  </tr>
+</table>
+
+![Nimbo from the home feed to synced lyrics: searching, playing a song, and following the lyrics](docs/demo.gif)
 
 ## What you get
 
@@ -54,60 +67,40 @@ The app name is Nimbo. The public repository, Rust package, storage ID and compi
 
 | Platform | Release builds | Notes |
 |---|---|---|
-| Windows | x86-64 | A zip with `tubefast.exe`, plus a Scoop manifest. |
-| macOS | universal (Apple silicon and Intel) | macOS 11 or later. The bundle is ad-hoc signed but not notarized. |
-| Linux | x86-64 | AppImage and tar.gz builds for distributions with glibc 2.35 or newer. Audio output uses ALSA-compatible devices. X11 and Wayland are supported; Wayland-specific portal and layer-shell features depend on the desktop. |
+| Windows | x86-64 | A zip with `nimbo.exe`, plus a Scoop manifest. |
+| macOS | universal (Apple silicon and Intel) | Not published in 0.13.0 yet. macOS 11 or later; the bundle is ad-hoc signed but not notarized. |
+| Linux | x86-64 | Not published in 0.13.0 yet. AppImage and tar.gz builds for distributions with glibc 2.35 or newer. Audio output uses ALSA-compatible devices. X11 and Wayland are supported; Wayland-specific portal and layer-shell features depend on the desktop. |
 
 Source builds are checked in CI on Windows, macOS and Linux.
 
 ## Install
 
-Downloads are published on the [releases page](https://github.com/yigitbozyaka/tubefast/releases/latest). Each release also lists SHA-256 checksums in `SHA256SUMS.txt`.
+Downloads are published on the [releases page](https://github.com/VitzzALT/materialfast/releases/latest). Each release also lists SHA-256 checksums in `SHA256SUMS.txt`. Version 0.13.0 is published for Windows x64 only; macOS and Linux downloads are not available for this version yet.
 
 **With [Scoop](https://scoop.sh)** on Windows, which shows no Windows warning:
 
 ```sh
-scoop install https://github.com/yigitbozyaka/tubefast/releases/latest/download/tubefast.json
+scoop install https://github.com/VitzzALT/materialfast/releases/latest/download/nimbo.json
 ```
 
 **By hand on Windows:**
 
-1. Download `tubefast-windows-x64.zip` from the [latest release](https://github.com/yigitbozyaka/tubefast/releases/latest).
+1. Download `nimbo-windows-x64.zip` from the [latest release](https://github.com/VitzzALT/materialfast/releases/latest).
 2. Right-click the zip, choose **Properties**, tick **Unblock** and press **OK**.
-3. Unzip it anywhere and run `tubefast.exe`.
+3. Unzip it anywhere and run `nimbo.exe`.
+
+**Upgrading from Tubefast:** just run `nimbo.exe` as above. On first launch your library and sign-in are copied to `%APPDATA%\nimbo\data` automatically; the old `%APPDATA%\tubefast\data` folder is left untouched.
 
 Step 2 is there because Nimbo is not code signed. Windows trusts a new program only after enough people have run it, so without that step the first launch shows "Windows protected your PC". If you see it, choose **More info**, then **Run anyway**.
 
-**On macOS:**
+**On macOS:** not available in version 0.13.0 yet. You can build it yourself from source below (`cargo build --release && macos/bundle.sh` makes `target/Nimbo.app`); it is not notarized, so clear the download flag once before the first launch with `xattr -dr com.apple.quarantine /Applications/Nimbo.app` after moving it to Applications.
 
-1. Download `tubefast-macos-universal.zip` from the [latest release](https://github.com/yigitbozyaka/tubefast/releases/latest) and unzip it.
-2. Move `Tubefast.app` to **Applications**.
-3. Nimbo is not notarized by Apple, so clear the download flag once before the first launch:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Tubefast.app
-```
-
-**On Linux:**
-
-- **AppImage:** download `Tubefast-x86_64.AppImage` from the [latest release](https://github.com/yigitbozyaka/tubefast/releases/latest), make it executable and run it:
-
-  ```sh
-  chmod +x Tubefast-x86_64.AppImage
-  ./Tubefast-x86_64.AppImage
-  ```
-
-- **Installed for your user, with a menu entry:** download `tubefast-linux-x64.tar.gz`, unpack it and run the installer. It puts the executable in `~/.local/bin` and adds it to your app menu. `./install.sh --uninstall` removes it again.
-
-  ```sh
-  tar -xzf tubefast-linux-x64.tar.gz
-  tubefast/install.sh
-  ```
+**On Linux:** not available in version 0.13.0 yet. You can build it yourself from source below and package it with `linux/package.sh` (tar.gz, plus the AppImage when `appimagetool` is installed); `./install.sh --uninstall` removes a per-user install again.
 
 You can check that a download was built from this repository by GitHub, not by anyone else:
 
 ```sh
-gh attestation verify tubefast-windows-x64.zip --repo yigitbozyaka/tubefast
+gh attestation verify nimbo-windows-x64.zip --repo VitzzALT/materialfast
 ```
 
 ## Sign in
@@ -141,13 +134,13 @@ Right-click a track, or use the **⋯** button on a row, for play next, add to q
 
 ## Command line
 
-The executable is still named `tubefast` so that commands match the downloadable files:
+The executable is named `nimbo`, so commands match the downloadable files:
 
 ```sh
-tubefast "daft punk"                 # open with a search
-tubefast --play "get lucky"          # search and play the first result
-tubefast --profile work              # separate library, history and sign-in
-tubefast --selftest                  # check search, streaming and decoding without opening a window
+nimbo "daft punk"                 # open with a search
+nimbo --play "get lucky"          # search and play the first result
+nimbo --profile work              # separate library, history and sign-in
+nimbo --selftest                  # check search, streaming and decoding without opening a window
 ```
 
 ## Build from source
@@ -155,8 +148,8 @@ tubefast --selftest                  # check search, streaming and decoding with
 You need [Rust](https://rustup.rs) 1.90 or newer.
 
 ```sh
-git clone https://github.com/yigitbozyaka/tubefast
-cd tubefast
+git clone https://github.com/VitzzALT/materialfast
+cd materialfast
 cargo run --release
 ```
 
@@ -164,7 +157,7 @@ Use `cargo run -- --profile dev` for a separate library and sign-in while develo
 
 On Linux, install the ALSA development headers first (`sudo apt install libasound2-dev` on Debian and Ubuntu, or `sudo dnf install alsa-lib-devel` on Fedora). `linux/package.sh` turns a release build into the tar.gz used by releases, and into an AppImage too when `appimagetool` is installed.
 
-On macOS, `cargo build --release && macos/bundle.sh` makes `target/Tubefast.app`, using the bundle name and icon shown by the system.
+On macOS, `cargo build --release && macos/bundle.sh` makes `target/Nimbo.app`, using the bundle name and icon shown by the system.
 
 ## How it works
 
@@ -179,17 +172,17 @@ Bug reports, fixes and features are welcome. See [CONTRIBUTING.md](CONTRIBUTING.
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```
 
 ## Good to know
 
 - **Nimbo is unofficial.** It is not affiliated with, endorsed by or sponsored by YouTube or Google. YouTube and YouTube Music are trademarks of Google LLC.
-- **It can break.** YouTube changes its internal API without notice. The settings that usually need changing live in one small file, [`clients.json`](clients.json). When playback fails, Nimbo fetches the current copy from this repository and tries again, so most breakages can be fixed for everyone without a new download. `tubefast --selftest` tells you which step failed.
-- **What it talks to.** YouTube, GitHub, and lrclib.net for lyrics. At start it reads `clients.json` and checks whether a newer release exists. A new version is downloaded only when you click **Update**, from this repository's releases, and is installed only if it matches the SHA-256 published with the release. Copies installed with Scoop are updated with `scoop update tubefast` instead. When you open the lyrics of a song that YouTube Music has no timed lyrics for, its title, its first artist and its length are sent to [lrclib.net](https://lrclib.net) to look for them there. With **Show on Discord** turned on, the title, artist, cover and position of the playing song are also handed to the Discord app on your computer. There is no telemetry.
+- **It can break.** YouTube changes its internal API without notice. The settings that usually need changing live in one small file, [`clients.json`](clients.json). When playback fails, Nimbo fetches the current copy from the upstream [yigitbozyaka/tubefast](https://github.com/yigitbozyaka/tubefast) repository and tries again, so most breakages can be fixed for everyone without a new download. `nimbo --selftest` tells you which step failed.
+- **What it talks to.** YouTube, GitHub, and lrclib.net for lyrics. At start it reads `clients.json` and checks whether a newer release exists. A new version is downloaded only when you click **Update**, from this repository's releases, and is installed only if it matches the SHA-256 published with the release. Copies installed with Scoop are updated with `scoop update nimbo` instead. When you open the lyrics of a song that YouTube Music has no timed lyrics for, its title, its first artist and its length are sent to [lrclib.net](https://lrclib.net) to look for them there. With **Show on Discord** turned on, the title, artist, cover and position of the playing song are also handed to the Discord app on your computer. There is no telemetry.
 - **If your Discord status does not show,** open the gear menu: the line under the switch says whether Nimbo found Discord. It needs the Discord desktop app, not Discord in a browser, running on the same computer, and a song that is playing rather than paused. If both are fine, look in Discord's own settings under **Activity Privacy**: sharing your activity with others has to be on there. How soon other people see a change is up to Discord.
-- **If it crashes,** the reason is written to `crash.log` next to your data (`%APPDATA%\tubefast\data` on Windows, `~/Library/Application Support/tubefast` on macOS, `~/.local/share/tubefast` on Linux). Attach it to your bug report. These paths use the historical `tubefast` ID so existing saves keep loading.
+- **If it crashes,** the reason is written to `crash.log` next to your data (`%APPDATA%\nimbo\data` on Windows, `~/Library/Application Support/nimbo` on macOS, `~/.local/share/nimbo` on Linux). Attach it to your bug report. These paths use the current `nimbo` ID; data from older `tubefast` installs is migrated automatically on first run.
 - **Use it at your own risk.** YouTube's Terms of Service do not provide for third-party clients. Nobody can promise how YouTube treats accounts that use one. If that worries you, stay signed out.
 - **Audio quality** is Opus at about 160 kbps (variable bitrate) when YouTube offers it, otherwise 128 kbps AAC.
 

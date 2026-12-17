@@ -7546,9 +7546,13 @@ fn browser_tile(ui: &Ui, at: Pos2, width: f32, name: &str, last_used: bool) -> R
 fn logo_bytes(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "Chrome" => include_bytes!("../assets/browsers/chrome.png"),
+        "Chromium" => include_bytes!("../assets/browsers/chromium.png"),
+        "Edge" => include_bytes!("../assets/browsers/edge.png"),
+        "Helium" => include_bytes!("../assets/browsers/helium.png"),
         "Brave" | "Brave Origin" => include_bytes!("../assets/browsers/brave.png"),
         "Opera GX" => include_bytes!("../assets/browsers/operagx.png"),
         "Firefox" => include_bytes!("../assets/browsers/firefox.png"),
+        "Waterfox" => include_bytes!("../assets/browsers/waterfox.png"),
         "LibreWolf" => include_bytes!("../assets/browsers/librewolf.png"),
         "Zen" => include_bytes!("../assets/browsers/zen.png"),
         "Floorp" => include_bytes!("../assets/browsers/floorp.png"),

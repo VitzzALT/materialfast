@@ -39,12 +39,12 @@ body:
   - type: textarea
     id: selftest
     attributes:
-      label: Output of `tubefast --selftest`
+      label: Output of `nimbo --selftest`
       description: Only needed when search or playback is involved. Run it from a terminal.
       render: text
   - type: textarea
     id: crash
     attributes:
       label: Contents of `crash.log`
-      description: Only if Nimbo closed by itself. The file is in `%APPDATA%\tubefast\data` on Windows, `~/Library/Application Support/tubefast` on macOS and `~/.local/share/tubefast` on Linux.
+      description: Only if Nimbo closed by itself. The file is in `%APPDATA%\nimbo\data` on Windows, `~/Library/Application Support/nimbo` on macOS and `~/.local/share/nimbo` on Linux.
       render: text
