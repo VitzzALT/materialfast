@@ -6,7 +6,7 @@ Nimbo stores a signed-in YouTube session on your computer, encrypted with your W
 
 Please do not open a public issue. Use **Report a vulnerability** under the repository's Security tab:
 
-https://github.com/yigitbozyaka/tubefast/security/advisories/new
+https://github.com/VitzzALT/materialfast/security/advisories/new
 
 Include what you found, how to reproduce it and which version you used. You will get a reply as soon as possible, and credit in the release notes if you want it.
 

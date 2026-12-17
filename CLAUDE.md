@@ -1,6 +1,6 @@
 # Nimbo
 
-YouTube Music desktop client in Rust + egui (eframe 0.33, glow). No browser engine. Windows, macOS, Linux. Public repo `yigitbozyaka/tubefast`, MIT, Rust 1.90, edition 2024.
+YouTube Music desktop client in Rust + egui (eframe 0.33, glow). No browser engine. Windows, macOS, Linux. Public repo `VitzzALT/materialfast`, MIT, Rust 1.90, edition 2024.
 
 ## Commands
 

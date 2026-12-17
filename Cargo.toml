@@ -1,11 +1,11 @@
 [package]
 name = "nimbo"
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT"
 description = "YouTube Music, native and fast. A lightweight desktop client with no browser engine."
-repository = "https://github.com/yigitbozyaka/tubefast"
+repository = "https://github.com/VitzzALT/materialfast"
 keywords = ["youtube-music", "music", "player", "egui", "desktop"]
 categories = ["multimedia::audio"]
 
