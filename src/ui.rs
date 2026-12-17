@@ -3990,6 +3990,45 @@ fn home_view(app: &App, ui: &mut Ui, cx: &mut Cx, stage: Color32, waves: Waves) 
     if !app.saved.pinned.is_empty() {
         home_shelf(ui, cx, "Your playlists", &app.saved.pinned, Layout::Cards, 8, None);
     }
+    match app.pages.get(&Route::Home) {
+        Some(Load::Ready(page)) => {
+            for (index, section) in page.sections.iter().enumerate() {
+                if section.items.is_empty() {
+                    continue;
+                }
+                ui.add_space(18.0);
+                if section_view(ui, cx, section, ui.id().with(("home-remote", index)), false, true, false) {
+                    cx.out.push(Action::ShowAll(index));
+                }
+            }
+            if page.partial {
+                ui.add_space(26.0);
+                skeleton(ui);
+            }
+        }
+        Some(Load::Failed(error)) => {
+            ui.add_space(18.0);
+            let rect = message(ui, icon::WARNING_CIRCLE, "Recommendations did not load", error);
+            ui.add_space(12.0);
+            let (row, _) = ui.allocate_exact_size(vec2(rect.width(), 42.0), Sense::hover());
+            if pill(
+                ui,
+                pos2(row.center().x - 70.0, row.top()),
+                ui.id().with("home-retry"),
+                icon::ARROW_CLOCKWISE,
+                "Try again",
+                false,
+            )
+            .clicked()
+            {
+                cx.out.push(Action::Reload);
+            }
+        }
+        _ => {
+            ui.add_space(26.0);
+            skeleton(ui);
+        }
+    }
     ui.add_space(24.0);
 }
 
