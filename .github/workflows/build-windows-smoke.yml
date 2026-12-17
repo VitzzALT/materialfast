@@ -1,0 +1,62 @@
+name: Build Windows (smoke)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-smoke
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.90 --profile minimal
+          rustup default 1.90
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist/licenses | Out-Null
+          Copy-Item target/release/nimbo.exe, README.md, LICENSE dist/
+          Copy-Item assets/fonts/OFL-*.txt dist/licenses/
+          Compress-Archive -Path dist/* -DestinationPath nimbo-windows-x64.zip
+          Copy-Item target/release/nimbo.exe nimbo.exe
+      - name: Write the Scoop manifest (smoke test only)
+        shell: pwsh
+        run: |
+          $version = "0.13.0"
+          $hash = (Get-FileHash nimbo-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
+          $manifest = @"
+          {
+              "version": "$version",
+              "description": "YouTube Music, native and fast. A lightweight desktop client with no browser engine.",
+              "notes": "SMOKE TEST artifact only: do not install from this build. This manifest becomes installable only after the official Nimbo 0.13.0 release is published at the URL below.",
+              "homepage": "https://github.com/${{ github.repository }}",
+              "license": "MIT",
+              "architecture": {
+                  "64bit": {
+                      "url": "https://github.com/${{ github.repository }}/releases/download/v$version/nimbo-windows-x64.zip",
+                      "hash": "$hash"
+                  }
+              },
+              "bin": "nimbo.exe",
+              "shortcuts": [["nimbo.exe", "Nimbo"]]
+          }
+          "@
+          [System.IO.File]::WriteAllText("$PWD/nimbo.json", $manifest + "`n")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nimbo-0.13.0-windows-x64
+          retention-days: 7
+          path: |
+            nimbo-windows-x64.zip
+            nimbo.exe
+            nimbo.json
