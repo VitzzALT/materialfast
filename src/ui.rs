@@ -8629,7 +8629,12 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         if toggle.hovered() { 1.0 } else { 0.0 },
         expressive::EMPHASIZED_SPATIAL,
     );
-    let pressed = if toggle.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+    let pressed = expressive::spring(
+        ui.ctx(),
+        toggle.id.with("press"),
+        if toggle.is_pointer_button_down_on() { 1.0 } else { 0.0 },
+        expressive::EMPHASIZED_SPATIAL,
+    );
     let fab = Rect::from_center_size(center, Vec2::splat(40.0 + 6.0 * lift - 2.0 * pressed));
     ui.painter().add(expressive::morph(
         Glyph::Circle,
@@ -8649,20 +8654,31 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
             .color(if active { theme::on_primary_container() } else { theme::outline() })
             .paint_at(ui, Rect::from_center_size(center, Vec2::splat(18.0)));
     } else {
-        let symbol = if failed {
-            icon::ARROW_CLOCKWISE
-        } else if app.playing() {
-            icon::PAUSE
+        let tone = if active { theme::on_primary_container() } else { theme::outline() };
+        if failed {
+            ui.painter()
+                .text(center, Align2::CENTER_CENTER, icon::ARROW_CLOCKWISE, solid(19.0), tone);
         } else {
-            icon::PLAY
-        };
-        ui.painter().text(
-            center,
-            Align2::CENTER_CENTER,
-            symbol,
-            solid(19.0),
-            if active { theme::on_primary_container() } else { theme::outline() },
-        );
+            let playing = animated_bool(ui.ctx(), toggle.id.with("symbol"), app.playing(), 0.15);
+            if playing > 0.01 {
+                ui.painter().text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    icon::PAUSE,
+                    solid(19.0),
+                    theme::translucent(tone, playing),
+                );
+            }
+            if playing < 0.99 {
+                ui.painter().text(
+                    center,
+                    Align2::CENTER_CENTER,
+                    icon::PLAY,
+                    solid(19.0),
+                    theme::translucent(tone, 1.0 - playing),
+                );
+            }
+        }
     }
     let name = if failed {
         "Could not play. Try again"
