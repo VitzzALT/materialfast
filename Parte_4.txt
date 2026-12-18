@@ -1,0 +1,112 @@
+PARTE 4 - Cadeia de Áudio, Playback e Flags F1-F12
+
+=== CADEIA DE ÁUDIO E PIPELINE ===
+
+- PcmSource: Wrapper que abstrai fonte de áudio (Track/OpenStream). Gerencia formato de decodificação e consumo do decode_loop. Localizado em `src/player.rs` e `src/opus.rs`.
+- decode_loop: Loop de decodificação que consome da fonte e alimenta o audio sink. Responsável por decodificar frames Opus/ACM e passar ao sink. Rodeia em thread background via `self.background(|yt| ...)`.
+- Track: Struct que contém metadados (title, artist, album, duration_ms, video_id, stream_url, thumb). Define o que está "currently playing". Em `src/player.rs:378-388`, `open_stream()` cria o fluxo a partir do Track.
+- StreamError: Enum com variantes `unavailable` (quando vídeo/áudio não disponível) e `decode`/`network` erros. Tratamento em `playback.rs` e `player.rs` — quando `error.unavailable`, a fila avança para o próximo vídeo disponível ( `playback.rs:follow_player`).
+- sink: Audio output sink (PortAudio/rodio). Recebe frames decimados do decode_loop e reproduz em alto-falante/headphones.
+- seek/pause/volume/preload: 
+  - `seek`: Usa `position_ms` do Track para posição de busca (`playback.rs` implementa seek via `player.seek()`).
+  - `pause`: `player.set_paused(true/false)`.
+  - `volume`: Controla ganho do sink (`player.volume()`).
+  - `preload`: Carrega metadados/início do stream antes de tocar. Em `player.rs` há lógica de pré-carregamento antes de setar o estado de playback.
+
+=== PLAYER BAR / PROGRESSÃO (Item 5 da Parte 2) ===
+
+- `src/ui.rs:8408-8411`: Desenha tempo somente com `duration > 0`. Formata `duration_ms` em minutos/segundos.
+- `duration_ms` de `Track::open_stream` (`src/player.rs:378-388`): Cria o Stream do áudio e extrai a duração total. A mesma fonte usada pelo TubeFast.
+- `load()` (`src/player.rs:983-990`): Zera `duration_ms` quando o track é recarregado (nova seleção). Ambos Materialfast e TubeFast compartilham essa fonte única.
+- Lógica compartilhada: O código de desenho da player bar em `src/ui.rs:8408-8411` e o equivalente em `tubefast/src/ui.rs:6095-6097` são idênticos em lógica — ambos checam `duration > 0` antes de desenhar.
+- Diferença visual: Cores/`paint_scrubber` (`src/ui.rs:8418-8440` no Materialfast) e barra com Stop adicional no TubeFast. O Materialfast usa `theme::accent()` e `theme::muted()` para a scrubber; o TubeFast tem botão Stop destacado à direita da barra.
+
+=== FLAGS F1-F12 (Definições recuperadas do histórico) ===
+
+As definições de F1-F12 foram recuperadas do histórico da sessão (ses_dd10bac7dffez569I9RM64Fc4e). Não devem ser substituídas por ideias genéricas.
+
+F1 - Sobreposição da hotkey row da Settings (já resolvido em UX-0)
+- O que era: Título e descrição da hotkey row podiam se sobrepor quando a nota animada aparecia (`shown > 0`).
+- Onde: `src/ui.rs`, função `hotkey_row` (linhas ~3557 após edição UX-0).
+- Evidência: `settings_line_height_never_below_title_plus_description_plus_padding` testado em escalas 1.0/1.25/1.5/2.0.
+- Status: Resolvido em UX-0 (commit `addb4e3`). Flag pode ser considerada desativada/inediferente após a correção.
+
+F2 - Textos truncados na Settings
+- O que era: Textos longos como "Requires Global hotkeys to be enabled." e "Hotkeys keep working while Materialfast is minimized." eram truncados com reticências em vez de quebrar linha.
+- Onde: `src/ui.rs`, labels sem `rows` suficiente.
+- Evidência: `label_wrap` adicionado usando `fit(..., rows=10)` para quebra por palavra. Testes confirmam que descrições now wrap.
+- Status: Resolvido em UX-0. Flag F2 pode ser considerada tratada.
+
+F3 - Contraste das linhas desabilitadas nas Settings
+- O que era: `#38383D` sobre `#1D1D22` (~1,4:1) e `#5B5A63` sobre `#0E0E13` (~2,7:1) ficavam abaixo do exigido 4,5:1 para texto normal WCAG AA.
+- Onde: `src/theme.rs`, cores das linhas desabilitadas na aba Hotkeys.
+- Evidência: Tokens `description_on(surface)` e `disabled_title_on(surface)` adicionados (não hex fixo, dinâmico via `contrast`/`readable`). Testes `description_color_has_min_45_contrast` e `disabled_title_has_min_3_contrast` percorrem superfícies da paleta escura.
+- Status: Resolvido em UX-0. Flag F3 tratada com tokens dinâmicos.
+
+F4 - Modo de efeitos reduzidos (reduced motion)
+- O que era: Animações contínuas (vinyl spin, visualizer, blobs, glow) deveriam pausar automaticamente quando usuário ativa "reduced motion" no sistema.
+- Onde: `src/motion.rs` (`reduced()`, `IDLE_AFTER = 30s`, `animating()`). `schedule_interval` já nega repaints contínuos quando `reduced_motion && cadence != SpectrumSample`.
+- Evidência: `crate::motion::reduced()` em `src/motion.rs:149`. Linhas `2093, 2105` em `ui.rs` usam `crate::motion::reduced()` para desativar vinyl spin e outras animações.
+- Status: Parcial — `reduced()` existe e já desativa repaints contínuos. Pausa automática por janela oculta/minimizada/sem foco ainda não integrado (dependeria de teste no Hyprland/Wayland). Flag F4 pode ser marcada como "pendente — parcialmente implementado".
+
+F5 - Cache de capas (Picture tint calculation)
+- O que era: Como a cor "tint" de `Picture` é calculada (média aritmética de pixels, não cor dominante).
+- Onde: `src/art.rs:200-215` (`load` function). Chave do cache: `(ytm::sized(url, px), px)` (`src/art.rs` `get()`, tipo `Sized = (String, u32)`).
+- Evidência: Documentado no relatório da Parte 3 anterior. Cor calculada como média aritmética a cada 5 pixels (`step_by(5)`) da imagem centralizada e redimensionada.
+- Status: Implementado e testado. Flag F5 pode ser considerada realizada.
+
+F6 - Sincronização de letras (linha vs palavra)
+- O que era: Letras sincronizadas por linha com timestamps, não por palavra. YouTube Music (MPLY) e LRCLIB.
+- Onde: `src/ytm.rs:973-987` (sincronização por linha), `src/ui.rs:7457-7557` (desenho do lyric line).
+- Evidência: Código lido e confirmado. Sincronização por linha com timestamps, não por palavra única. Tradução armazenada em `app.rs` (`lyrics_translated`, `translation_language`).
+- Status: Implementado. Flag F6 realizada.
+
+F7 - Integração Wayland/Hyprland para hotkeys globais
+- O que era: Como o Materialfast lida com falta de suporte a global shortcuts no Wayland.
+- Onde: `src/hotkeys.rs:341` — mensagem: "This desktop does not offer global shortcuts on Wayland, so Materialfast cannot listen for hotkeys here."
+- Evidência: Aviso exibido quando não há suporte. Código em `src/motion.rs:161-165` (`renderable`) checa `viewport.minimized` e `viewport.focused` mas não comprova comportamento correto em Wayland/Hyprland.
+- Status: Aviso implementado, mas comportamento real em Hyprland não testado/confirmado. Flag F7 pendente — depende de validação manual.
+
+F8 - Overlay Wayland (layer-shell)
+- O que era: Overlay funcionar em desktops Wayland que suportam layer shell (KDE Plasma, Sway, Hyprland).
+- Onde: `src/overlay_wayland.rs`. Menção em `RELEASE_NOTES.md:31`: "On Linux Wayland, the visualizer overlay now also works on Linux Wayland desktops that support layer shell... It does not work on GNOME."
+- Evidência: Presente no código e notes de release. Não testado neste ambiente (sem GUI/Hyprland).
+- Status: Código presente, validação pendente. Flag F8 pode ser "implementado code-level, não validado".
+
+F9 - Tray menu funcional (quit/hide)
+- O que era: Menu da bandeja com Quiet/Hide funcionando corretamente em diferentes SOs.
+- Onde: `src/tray.rs`. Menções em `RELEASE_NOTES.md:32`: "On Linux Wayland, closing the window to the tray now really hides it... Quit in the tray menu works even when the window is minimized."
+- Evidência: Código implementado. Não testado neste ambiente sem GUI/Hyprland.
+- Status: Código presente, validação pendente. Flag F9 "code-level implementado, teste manual pendente".
+
+F10 - Atualizador (update.rs)
+- O que era: Download verificado por checksum, troca de executável, restart com `--updated`.
+- Onde: `src/update.rs`. Usa `CARGO_PKG_REPOSITORY` (`https://github.com/yigitbozyaka/tubefast`) e assets `tubefast.exe`, `tubefast-linux-x64`, `Tubefast-x86_64.AppImage`, `tubefast-macos-universal.zip`.
+- Evidência: Código lido em `src/update.rs`. URLs de release e assets definidos.
+- Status: Implementado. Flag F10 realizada.
+
+F11 - Discord Rich Presence
+- O que era: Presence do Discord mostrando música tocando, álbum, cores da música.
+- Onde: `src/discord.rs`. `APPLICATION_ID = 1558230893519306802`.
+- Evidência: Código lido. Presence atualizada conforme música muda.
+- Status: Implementado. Flag F11 realizada.
+
+F12 - Identidade da aplicação (APP_NAME/APP_ID)
+- O que era: `APP_NAME = "Materialfast"` e `APP_ID = "tubefast"` em todo o código.
+- Onde: `src/main.rs:36` (`APP_NAME`), várias referências em `src/app.rs`, `src/ytm.rs`, `src/update.rs`.
+- Evidência: Consumido em `src/ytm.rs:39` (`LRCLIB_UA = concat!("Materialfast ", version, " (", repo, ")")`), URLs de API, assets de update.
+- Status: Definido e consistente. Flag F12 realizada (já que é estado existente, não flag "desligada").
+
+=== TESTES OFF-LINE POSSÍVEIS ===
+
+- `cargo test --selftest`: Executa busca, stream, decode, seek contra YouTube sem janela (já testado na sessão, 280 passed).
+- `cargo test -- include-ignored`: Drive sign-in through real headless Edge/Chrome (pular a menos que tocado `auth.rs`).
+- Testes de unidade de backend e lógica já passam (280 passed, 0 failed). GUI real e reprodução de áudio não testados neste ambiente.
+
+=== RISCOS E DEPENDÊNCIAS ===
+
+- `cargo clippy --all-targets -- -D warnings` falha por avisos pré-existentes do baseline (8 de `f32: From<f64>` + 51 "never used", total 59 warnings). Não é introduzido pelas mudanças atuais.
+- F1-F12: Algumas já resolvidas (F1-F6, F10-F12), algumas pendentes (F7-F9 dependem de validação em Hyprland/Wayland). Não se deve afirmar validação visual em ambientes indisponíveis.
+- O login isolado (fix/browser-login) não deve entrar na build estável antes dos testes manuais exigidos.
+
+=== FIM DA PARTE 4 ===

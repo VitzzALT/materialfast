@@ -1,10 +1,11 @@
 use crate::opus::OpusStream;
+use crate::spectrum;
 use crate::ytm;
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
@@ -30,18 +31,132 @@ const URL_LIFETIME: Duration = Duration::from_secs(3 * 60 * 60);
 const URL_CACHE_ENTRIES: usize = 64;
 const SELFTEST_FAR_SEEK_MS: u64 = 20 * 60 * 1000;
 const DEVICE_POLL: Duration = Duration::from_secs(2);
+const DEVICE_RETRIES: u32 = 3;
 const LOAD_RETRIES: u32 = 3;
 const STALL_AFTER: Duration = Duration::from_millis(700);
 const RECOVERED_AFTER_MS: u64 = 5000;
 const NO_OUTPUT: &str = "No audio output device was found";
 
+static STREAM_TRACE: OnceLock<bool> = OnceLock::new();
+
+fn stream_trace() -> bool {
+    *STREAM_TRACE.get_or_init(|| std::env::var_os("NIMBO_STREAM_TRACE").is_some_and(|value| value != "0"))
+}
+
+fn content_range_bounds(header: &str) -> Option<(u64, u64)> {
+    let range = header.trim().strip_prefix("bytes ")?.split('/').next()?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, end.trim().parse().ok()?))
+}
+
+fn range_response_ok(status: u16, content_length: Option<&str>, content_range: Option<&str>, from: u64, to: u64) -> bool {
+    let requested = to + 1 - from;
+    let length = match content_length {
+        Some(value) => match value.trim().parse::<u64>() {
+            Ok(parsed) => Some(parsed),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let bounds = match content_range {
+        Some(value) => match content_range_bounds(value) {
+            Some(bounds) => Some(bounds),
+            None => return false,
+        },
+        None => None,
+    };
+    match status {
+        200 if from == 0 => true,
+        200 => match bounds {
+            Some((start, end)) => start == from && end == to && length.is_none_or(|n| n == requested),
+            None => length == Some(requested),
+        },
+        206 => bounds == Some((from, to)) && length.is_none_or(|n| n == requested),
+        _ => false,
+    }
+}
+
 fn retry_delay(retry: u32) -> Option<Duration> {
     (1..=LOAD_RETRIES).contains(&retry).then(|| Duration::from_secs(1 << (retry - 1)))
+}
+
+fn device_retry_delay(retry: u32) -> Duration {
+    Duration::from_secs(2u64.pow(retry.clamp(1, DEVICE_RETRIES)))
+}
+
+fn device_loss(error: &rodio::cpal::StreamError) -> bool {
+    use rodio::cpal::StreamError;
+    match error {
+        StreamError::DeviceNotAvailable => true,
+        StreamError::BackendSpecific { err } => {
+            let description = err.description.to_ascii_lowercase();
+            [
+                "no such device",
+                "no such file or directory",
+                "device or resource busy",
+                "device not available",
+                "device disconnected",
+                "connection reset by peer",
+                "connection refused",
+                "broken pipe",
+            ]
+            .iter()
+            .any(|needle| description.contains(needle))
+        }
+    }
+}
+
+#[derive(Default)]
+struct DeviceRecovery {
+    attempts: u32,
+    retry_at: Option<Instant>,
+    announced: bool,
+}
+
+impl DeviceRecovery {
+    fn due(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|at| now >= at)
+    }
+
+    fn signal_loss(&mut self, now: Instant) {
+        if self.retry_at.is_some() {
+            return;
+        }
+        if self.attempts >= DEVICE_RETRIES {
+            self.attempts = 0;
+            self.announced = false;
+        }
+        self.retry_at = Some(now + device_retry_delay(self.attempts + 1));
+    }
+
+    fn failed(&mut self, now: Instant) -> bool {
+        if self.retry_at.is_none() && self.attempts >= DEVICE_RETRIES {
+            self.attempts = 0;
+            self.announced = false;
+        }
+        let announce = !self.announced;
+        self.announced = true;
+        self.attempts = (self.attempts + 1).min(DEVICE_RETRIES + 1);
+        self.retry_at = (self.attempts <= DEVICE_RETRIES).then(|| now + device_retry_delay(self.attempts));
+        announce
+    }
+
+    fn recovered(&mut self) {
+        *self = Self::default();
+    }
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
 type Chunks = Arc<Mutex<Receiver<Chunk>>>;
 type Urls = Arc<Mutex<HashMap<String, (Instant, ytm::Stream)>>>;
+type DecodeWorker = (
+    Arc<Shared>,
+    Arc<ytm::Client>,
+    Urls,
+    Wake,
+    Arc<spectrum::Spectrum>,
+    spectrum::Analyzer,
+);
 
 #[derive(Default)]
 struct Shared {
@@ -55,7 +170,7 @@ struct Shared {
     paused: AtomicBool,
     ended: AtomicBool,
     failed: AtomicBool,
-    error: Mutex<Option<String>>,
+    error: Mutex<Option<ytm::StreamError>>,
 }
 
 struct Chunk {
@@ -78,10 +193,14 @@ enum Cmd {
     Opened(Track),
     Failed {
         generation: u64,
-        message: String,
+        message: ytm::StreamError,
     },
     Seek {
         ms: u64,
+        epoch: u64,
+    },
+    Stop {
+        generation: u64,
         epoch: u64,
     },
 }
@@ -167,22 +286,66 @@ impl Fetch {
     }
 
     fn download(&self, agent: &ureq::Agent, url: &str, user_agent: &str) -> bool {
+        if stream_trace() {
+            eprintln!("[nimbo-stream] start len={}", self.len);
+        }
         let mut stalls = 0;
         let mut block = [0u8; 16 * 1024];
         while let Some(from) = self.next_range() {
             let mut at = from;
             let to = (from + RANGE_BYTES).min(self.len) - 1;
-            let request = agent.get(&format!("{url}&range={from}-{to}")).set("User-Agent", user_agent);
-            if let Ok(response) = request.call() {
-                let mut body = response.into_reader();
-                while let Ok(read) = body.read(&mut block) {
-                    if read == 0 || !self.current() {
-                        break;
+            let request = agent
+                .get(&format!("{url}&rn={}&alr=yes", from / RANGE_BYTES))
+                .set("User-Agent", user_agent)
+                .set("Range", &format!("bytes={from}-{to}"));
+            match request.call() {
+                Ok(response) => {
+                    let accepted = range_response_ok(
+                        response.status(),
+                        response.header("Content-Length"),
+                        response.header("Content-Range"),
+                        from,
+                        to,
+                    );
+                    if stream_trace() {
+                        let header = |name: &str| response.header(name).unwrap_or("-");
+                        eprintln!(
+                            "[nimbo-stream] range {from}-{to} status={} content-length={} content-range={} accepted={accepted}",
+                            response.status(),
+                            header("Content-Length"),
+                            header("Content-Range")
+                        );
                     }
-                    self.window.lock().unwrap().bytes.extend(&block[..read]);
-                    at += read as u64;
-                    self.changed.notify_all();
-                    self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                    if accepted {
+                        let mut body = response.into_reader();
+                        while let Ok(read) = body.read(&mut block) {
+                            if read == 0 || !self.current() {
+                                break;
+                            }
+                            let count = (read as u64).min(to + 1 - at) as usize;
+                            if count == 0 {
+                                break;
+                            }
+                            self.window.lock().unwrap().bytes.extend(&block[..count]);
+                            at += count as u64;
+                            self.changed.notify_all();
+                            if self.current() {
+                                self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                            }
+                        }
+                    }
+                    if stream_trace() {
+                        eprintln!("[nimbo-stream] range {from}-{to} received={} at={at}", at - from);
+                    }
+                }
+                Err(error) => {
+                    if stream_trace() {
+                        let detail = match &error {
+                            ureq::Error::Status(code, _) => format!("status={code}"),
+                            _ => "transport error".to_owned(),
+                        };
+                        eprintln!("[nimbo-stream] range {from}-{to} request failed: {detail}");
+                    }
                 }
             }
             if at > from {
@@ -190,6 +353,9 @@ impl Fetch {
                 continue;
             }
             stalls += 1;
+            if stream_trace() {
+                eprintln!("[nimbo-stream] range {from}-{to} stall {stalls}/{MAX_STALLS}");
+            }
             if stalls >= MAX_STALLS {
                 return false;
             }
@@ -203,6 +369,7 @@ struct Reader {
     fetch: Arc<Fetch>,
     at: u64,
     seekable: Arc<AtomicBool>,
+    eof_logged: bool,
 }
 
 impl Drop for Reader {
@@ -234,9 +401,17 @@ impl Read for Reader {
                 return Err(io::Error::other("cancelled"));
             }
             if self.at >= self.fetch.len {
+                if stream_trace() && !self.eof_logged {
+                    self.eof_logged = true;
+                    eprintln!("[nimbo-stream] reader eof at={} len={}", self.at, self.fetch.len);
+                }
                 return Ok(0);
             }
             if self.fetch.failed.load(Relaxed) {
+                if stream_trace() && !self.eof_logged {
+                    self.eof_logged = true;
+                    eprintln!("[nimbo-stream] reader failed at={} len={}", self.at, self.fetch.len);
+                }
                 return Err(io::Error::other("The connection was lost while streaming"));
             }
             self.fetch.changed.notify_all();
@@ -280,13 +455,17 @@ struct Track {
 }
 
 impl Track {
-    fn open(yt: &ytm::Client, urls: &Urls, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, String> {
+    fn open(yt: &ytm::Client, urls: &Urls, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, ytm::StreamError> {
         let mut stream = resolve(yt, urls, video_id)?;
         let fallback = stream.fallback.take();
-        Self::open_stream(yt, stream, video_id, generation, shared).or_else(|message| match fallback {
-            Some(aac) => Self::open_stream(yt, *aac, video_id, generation, shared),
-            None => Err(message),
-        })
+        Self::open_stream(yt, stream, video_id, generation, shared)
+            .map_err(ytm::StreamError::from)
+            .or_else(|message| match fallback {
+                Some(aac) if !message.unavailable => {
+                    Self::open_stream(yt, *aac, video_id, generation, shared).map_err(ytm::StreamError::from)
+                }
+                Some(_) | None => Err(message),
+            })
     }
 
     fn open_stream(yt: &ytm::Client, stream: ytm::Stream, video_id: &str, generation: u64, shared: &Arc<Shared>) -> Result<Track, String> {
@@ -306,6 +485,7 @@ impl Track {
             fetch,
             at: 0,
             seekable: seekable.clone(),
+            eof_logged: false,
         };
         let source = MediaSourceStream::new(Box::new(reader), Default::default());
         let mut hint = Hint::new();
@@ -407,13 +587,15 @@ impl Track {
     }
 }
 
-fn resolve(yt: &ytm::Client, urls: &Urls, video_id: &str) -> Result<ytm::Stream, String> {
+fn resolve(yt: &ytm::Client, urls: &Urls, video_id: &str) -> Result<ytm::Stream, ytm::StreamError> {
     if let Some((at, stream)) = urls.lock().unwrap().get(video_id)
         && at.elapsed() < URL_LIFETIME
     {
         return Ok(stream.clone());
     }
-    let stream = yt.stream(video_id)?;
+    let stream = yt
+        .stream_if_current(video_id, || true)?
+        .ok_or_else(|| ytm::StreamError::from("Stream resolution was cancelled".to_owned()))?;
     let mut urls = urls.lock().unwrap();
     if urls.len() >= URL_CACHE_ENTRIES {
         urls.clear();
@@ -511,21 +693,32 @@ impl rodio::Source for PcmSource {
     }
 }
 
-fn decode_loop(
-    commands: Receiver<Cmd>,
-    replies: Sender<Cmd>,
-    pcm: SyncSender<Chunk>,
-    shared: Arc<Shared>,
-    yt: Arc<ytm::Client>,
-    urls: Urls,
-    wake: Wake,
-) {
+fn is_current(shared: &Shared, generation: u64) -> bool {
+    shared.generation.load(Relaxed) == generation
+}
+
+fn analyse_chunk(analyzer: &mut spectrum::Analyzer, chunk: &Chunk, paused: bool) {
+    if paused {
+        analyzer.feed(&[], analyzer.rate(), chunk.channels.max(1), chunk.epoch);
+    } else {
+        analyzer.feed(&chunk.samples, chunk.rate, chunk.channels, chunk.epoch);
+    }
+}
+
+fn reset_spectrum(analyzer: &mut spectrum::Analyzer, spectrum: &spectrum::Spectrum, epoch: u64) {
+    spectrum.reset();
+    analyzer.feed(&[], analyzer.rate(), 1, epoch);
+}
+
+fn decode_loop(commands: Receiver<Cmd>, replies: Sender<Cmd>, pcm: SyncSender<Chunk>, worker: DecodeWorker) {
+    let (shared, yt, urls, wake, spectrum, mut analyzer) = worker;
     let mut track: Option<Track> = None;
     let mut pending: Option<Chunk> = None;
     let mut resume: Option<u64> = None;
     let mut epoch = 0;
     let mut recoveries = 0;
     let mut recovered_from: Option<u64> = None;
+    let mut was_paused = true;
     loop {
         if let Some(chunk) = pending.take() {
             match pcm.try_send(chunk) {
@@ -554,7 +747,6 @@ fn decode_loop(
                 Err(_) => return,
             }
         };
-        let current = |generation: u64| shared.generation.load(Relaxed) == generation;
         match command {
             Some(Cmd::Load {
                 video_id,
@@ -562,11 +754,12 @@ fn decode_loop(
                 epoch: started,
                 resume_ms,
                 retry,
-            }) if current(generation) => {
+            }) if is_current(&shared, generation) => {
                 if resume_ms.is_none() {
                     (recoveries, recovered_from) = (0, None);
                 }
                 (track, pending, resume, epoch) = (None, None, resume_ms, started);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
                 let (replies, shared, yt, urls) = (replies.clone(), shared.clone(), yt.clone(), urls.clone());
                 std::thread::spawn(move || {
                     let mut attempt = retry;
@@ -581,6 +774,9 @@ fn decode_loop(
                             }
                         }
                         let opened = Track::open(&yt, &urls, &video_id, generation, &shared).or_else(|message| {
+                            if message.unavailable {
+                                return Err(message);
+                            }
                             urls.lock().unwrap().remove(&video_id);
                             if shared.generation.load(Relaxed) == generation && yt.refresh_clients() {
                                 Track::open(&yt, &urls, &video_id, generation, &shared)
@@ -589,7 +785,7 @@ fn decode_loop(
                             }
                         });
                         attempt += 1;
-                        if opened.is_ok() || retry_delay(attempt).is_none() {
+                        if opened.is_ok() || opened.as_ref().is_err_and(|error| error.unavailable) || retry_delay(attempt).is_none() {
                             break opened;
                         }
                     };
@@ -606,7 +802,7 @@ fn decode_loop(
                     let _ = replies.send(reply);
                 });
             }
-            Some(Cmd::Opened(mut opened)) if current(opened.generation) => {
+            Some(Cmd::Opened(mut opened)) if is_current(&shared, opened.generation) => {
                 if let Some(ms) = resume.take() {
                     opened.seek(ms);
                 }
@@ -614,7 +810,7 @@ fn decode_loop(
                 shared.loading.store(false, Relaxed);
                 wake();
             }
-            Some(Cmd::Failed { generation, message }) if current(generation) => {
+            Some(Cmd::Failed { generation, message }) if is_current(&shared, generation) => {
                 shared.failed.store(true, Relaxed);
                 *shared.error.lock().unwrap() = Some(message);
                 shared.loading.store(false, Relaxed);
@@ -622,12 +818,28 @@ fn decode_loop(
             }
             Some(Cmd::Seek { ms, epoch: flushed }) => {
                 (pending, epoch) = (None, flushed);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
                 match &mut track {
                     Some(track) => track.seek(ms),
                     None => resume = Some(ms),
                 }
             }
+            Some(Cmd::Stop {
+                generation,
+                epoch: stopped,
+            }) if is_current(&shared, generation) => {
+                (track, pending, resume, epoch) = (None, None, None, stopped);
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
+                (recoveries, recovered_from) = (0, None);
+            }
             _ => {}
+        }
+        let paused = shared.paused.load(Relaxed);
+        if paused != was_paused {
+            if !paused {
+                reset_spectrum(&mut analyzer, &spectrum, epoch);
+            }
+            was_paused = paused;
         }
         if pending.is_some() {
             continue;
@@ -637,6 +849,7 @@ fn decode_loop(
         };
         match playing.next_chunk(epoch) {
             Ok(Some(chunk)) => {
+                analyse_chunk(&mut analyzer, &chunk, paused);
                 if recovered_from.is_some_and(|from| chunk.start_ms >= from + RECOVERED_AFTER_MS) {
                     (recoveries, recovered_from) = (0, None);
                 }
@@ -654,7 +867,7 @@ fn decode_loop(
                 });
             }
             Err(message) => {
-                if current(playing.generation) {
+                if is_current(&shared, playing.generation) {
                     urls.lock().unwrap().remove(&playing.video_id);
                     if recoveries < LOAD_RETRIES {
                         recoveries += 1;
@@ -670,7 +883,7 @@ fn decode_loop(
                         });
                     } else {
                         shared.failed.store(true, Relaxed);
-                        *shared.error.lock().unwrap() = Some(message);
+                        *shared.error.lock().unwrap() = Some(ytm::StreamError::from(message));
                     }
                     wake();
                 }
@@ -690,6 +903,7 @@ pub struct Speaker {
     device: Option<String>,
     device_lost: Arc<AtomicBool>,
     device_polled: Instant,
+    recovery: DeviceRecovery,
 }
 
 impl Speaker {
@@ -699,9 +913,10 @@ impl Speaker {
             device: None,
             device_lost: Arc::default(),
             device_polled: Instant::now(),
+            recovery: DeviceRecovery::default(),
         };
         speaker.open(player);
-        if speaker.stream.is_none() {
+        if speaker.stream.is_none() && speaker.recovery.failed(Instant::now()) {
             player.fail(NO_OUTPUT);
         }
         speaker
@@ -711,7 +926,7 @@ impl Speaker {
         self.device_lost.store(false, Relaxed);
         let lost = self.device_lost.clone();
         let notice_loss = move |error| {
-            lost.fetch_or(matches!(error, rodio::cpal::StreamError::DeviceNotAvailable), Relaxed);
+            lost.fetch_or(device_loss(&error), Relaxed);
         };
         let stream = rodio::OutputStreamBuilder::from_default_device()
             .and_then(|device| device.with_error_callback(notice_loss).open_stream_or_fallback())
@@ -721,32 +936,44 @@ impl Speaker {
             player.connect(stream.mixer());
             stream
         });
-        self.device = default_device().filter(|_| self.stream.is_some());
+        self.device = default_device();
     }
 
     pub fn follow_default_device(&mut self, player: &mut Player) {
-        if self.device_polled.elapsed() < DEVICE_POLL {
+        let now = Instant::now();
+        if now.saturating_duration_since(self.device_polled) < DEVICE_POLL {
             return;
         }
-        self.device_polled = Instant::now();
-        if default_device() == self.device && !self.device_lost.load(Relaxed) {
+        self.device_polled = now;
+        let lost = self.device_lost.swap(false, Relaxed);
+        if lost {
+            self.recovery.signal_loss(now);
+        }
+        let changed = default_device() != self.device;
+        if !changed && !self.recovery.due(now) {
             return;
         }
         let paused = player.paused();
         player.disconnect();
-        let played = self.stream.take().is_some();
+        let _ = self.stream.take();
         self.open(player);
         player.set_paused(paused);
-        if played && self.stream.is_none() {
+        if self.stream.is_some() {
+            self.recovery.recovered();
+        } else if self.recovery.failed(now) {
             player.fail(NO_OUTPUT);
         }
     }
 }
 
 #[derive(Clone)]
-pub struct Status(Arc<Shared>);
+pub struct Status(Arc<Shared>, Arc<spectrum::Spectrum>);
 
 impl Status {
+    pub fn spectrum(&self) -> &spectrum::Spectrum {
+        &self.1
+    }
+
     pub fn paused(&self) -> bool {
         self.0.paused.load(Relaxed)
     }
@@ -781,6 +1008,7 @@ pub struct Player {
     volume: f32,
     yt: Arc<ytm::Client>,
     urls: Urls,
+    spectrum: Arc<spectrum::Spectrum>,
 }
 
 impl Player {
@@ -791,8 +1019,11 @@ impl Player {
         let urls = Urls::default();
         let (commands, inbox) = mpsc::channel();
         let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
-        let worker = (commands.clone(), shared.clone(), yt.clone(), urls.clone(), wake.clone());
-        std::thread::spawn(move || decode_loop(inbox, worker.0, pcm, worker.1, worker.2, worker.3, worker.4));
+        let spectrum = Arc::new(spectrum::Spectrum::new());
+        let analyzer = spectrum::Analyzer::new(spectrum.clone(), 48_000);
+        let replies = commands.clone();
+        let worker = (shared.clone(), yt.clone(), urls.clone(), wake.clone(), spectrum.clone(), analyzer);
+        std::thread::spawn(move || decode_loop(inbox, replies, pcm, worker));
         Self {
             commands,
             shared,
@@ -802,11 +1033,12 @@ impl Player {
             volume: 1.0,
             yt,
             urls,
+            spectrum,
         }
     }
 
     pub fn status(&self) -> Status {
-        Status(self.shared.clone())
+        Status(self.shared.clone(), self.spectrum.clone())
     }
 
     fn connect(&mut self, mixer: &rodio::mixer::Mixer) {
@@ -824,13 +1056,28 @@ impl Player {
     }
 
     fn fail(&self, message: &str) {
-        *self.shared.error.lock().unwrap() = Some(message.to_owned());
+        *self.shared.error.lock().unwrap() = Some(ytm::StreamError::from(message.to_owned()));
+        self.shared.failed.store(true, Relaxed);
+        self.shared.loading.store(false, Relaxed);
+        (self.wake)();
+    }
+
+    #[cfg(test)]
+    pub fn fail_unavailable(&self, message: &str) {
+        *self.shared.error.lock().unwrap() = Some(ytm::StreamError {
+            message: message.to_owned(),
+            unavailable: true,
+        });
+        self.shared.failed.store(true, Relaxed);
+        self.shared.loading.store(false, Relaxed);
         (self.wake)();
     }
 
     pub fn load(&self, video_id: &str) {
         let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
         let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
         self.shared.position_ms.store(0, Relaxed);
         self.shared.duration_ms.store(0, Relaxed);
         self.shared.buffered.store(0, Relaxed);
@@ -849,6 +1096,28 @@ impl Player {
         self.set_paused(false);
     }
 
+    pub fn stop(&mut self) {
+        let generation = self.shared.generation.fetch_add(1, Relaxed) + 1;
+        let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
+        self.shared.position_ms.store(0, Relaxed);
+        self.shared.duration_ms.store(0, Relaxed);
+        self.shared.buffered.store(0, Relaxed);
+        self.shared.loading.store(false, Relaxed);
+        self.shared.buffering.store(false, Relaxed);
+        self.shared.ended.store(false, Relaxed);
+        self.shared.failed.store(false, Relaxed);
+        self.shared.error.lock().unwrap().take();
+        let _ = self.commands.send(Cmd::Stop { generation, epoch });
+        if let Some(sink) = &self.sink {
+            sink.clear();
+            sink.append(PcmSource::new(self.chunks.clone(), self.shared.clone(), self.wake.clone()));
+        }
+        self.set_paused(true);
+        (self.wake)();
+    }
+
     pub fn preload(&self, video_id: &str) {
         let (yt, urls, video_id) = (self.yt.clone(), self.urls.clone(), video_id.to_owned());
         std::thread::spawn(move || resolve(&yt, &urls, &video_id));
@@ -856,6 +1125,8 @@ impl Player {
 
     pub fn seek(&self, ms: u64) {
         let epoch = self.shared.epoch.fetch_add(1, Relaxed) + 1;
+        self.spectrum.reset();
+        self.spectrum.clear();
         self.shared.position_ms.store(ms, Relaxed);
         self.shared.ended.store(false, Relaxed);
         let _ = self.commands.send(Cmd::Seek { ms, epoch });
@@ -906,7 +1177,7 @@ impl Player {
         self.shared.ended.swap(false, Relaxed)
     }
 
-    pub fn take_error(&self) -> Option<String> {
+    pub fn take_error(&self) -> Option<ytm::StreamError> {
         self.shared.error.lock().unwrap().take()
     }
 }
@@ -919,7 +1190,7 @@ pub fn selftest(query: &str) -> Result<String, String> {
     let radio = yt.radio(&song.video_id)?;
     let shared = Arc::new(Shared::default());
     let opening = Instant::now();
-    let mut track = Track::open(&yt, &Urls::default(), &song.video_id, 0, &shared)?;
+    let mut track = Track::open(&yt, &Urls::default(), &song.video_id, 0, &shared).map_err(|e| e.message)?;
     let opened = opening.elapsed();
     let mut frames = 0u64;
     let mut peak = 0f32;
@@ -961,12 +1232,180 @@ pub fn selftest(query: &str) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    fn tone_chunk(epoch: u64, hz: f64, frames: usize) -> Chunk {
+        let mut samples = Vec::with_capacity(frames * 2);
+        for frame in 0..frames {
+            let value = (std::f64::consts::TAU * hz * frame as f64 / 48_000.0).sin() as f32 * 0.8;
+            samples.push(value);
+            samples.push(value);
+        }
+        Chunk {
+            samples,
+            start_ms: 0,
+            epoch,
+            rate: 48_000,
+            channels: 2,
+            end: false,
+        }
+    }
+
+    fn silent_chunk(epoch: u64) -> Chunk {
+        Chunk {
+            samples: vec![0.0; 8],
+            start_ms: 0,
+            epoch,
+            rate: 48_000,
+            channels: 2,
+            end: false,
+        }
+    }
+
     #[test]
     fn retries_back_off_and_stop() {
         assert_eq!(retry_delay(0), None);
         assert_eq!(retry_delay(1), Some(Duration::from_secs(1)));
         assert_eq!(retry_delay(LOAD_RETRIES), Some(Duration::from_secs(4)));
         assert_eq!(retry_delay(LOAD_RETRIES + 1), None);
+    }
+
+    #[test]
+    fn range_responses_are_accepted_only_when_they_match_the_request() {
+        assert!(range_response_ok(200, Some("1048576"), None, 0, 1048575));
+        assert!(range_response_ok(
+            206,
+            Some("1048576"),
+            Some("bytes 1048576-2097151/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(range_response_ok(206, None, Some("bytes 1048576-2097151/*"), 1048576, 2097151));
+        assert!(!range_response_ok(403, Some("1048576"), None, 1048576, 2097151));
+        assert!(!range_response_ok(
+            206,
+            Some("1048576"),
+            Some("bytes 0-1048575/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(!range_response_ok(
+            206,
+            Some("999"),
+            Some("bytes 1048576-2097151/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(!range_response_ok(206, None, None, 1048576, 2097151));
+        assert!(!range_response_ok(200, Some("3464262"), None, 1048576, 2097151));
+        assert!(!range_response_ok(200, Some("not-a-number"), None, 0, 1048575));
+    }
+
+    #[test]
+    fn stopping_invalidates_the_old_playback_and_clears_its_status() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        player.load("old");
+        let stale = player.shared.generation.load(Relaxed);
+        let epoch = player.shared.epoch.load(Relaxed);
+        *player.shared.error.lock().unwrap() = Some(ytm::StreamError::from("late failure".to_owned()));
+        player.shared.ended.store(true, Relaxed);
+        player.stop();
+        assert!(!is_current(&player.shared, stale));
+        assert_eq!(player.shared.generation.load(Relaxed), stale + 1);
+        assert_eq!(player.shared.epoch.load(Relaxed), epoch + 1);
+        assert_eq!(player.position_ms(), 0);
+        assert_eq!(player.status().duration_ms(), 0);
+        assert_eq!(player.shared.buffered.load(Relaxed), 0);
+        assert!(player.paused());
+        assert!(!player.loading());
+        assert!(!player.failed());
+        assert!(!player.shared.ended.load(Relaxed));
+        assert!(!player.shared.buffering.load(Relaxed));
+        assert!(player.take_error().is_none());
+    }
+
+    #[test]
+    fn stopping_again_keeps_the_player_stopped() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        player.stop();
+        let generation = player.shared.generation.load(Relaxed);
+        player.stop();
+        assert_eq!(player.shared.generation.load(Relaxed), generation + 1);
+        assert_eq!(player.position_ms(), 0);
+        assert!(player.paused());
+        assert!(!player.failed());
+    }
+
+    #[test]
+    fn a_stale_generation_is_never_current_again() {
+        let shared = Shared::default();
+        shared.generation.store(7, Relaxed);
+        assert!(is_current(&shared, 7));
+        shared.generation.fetch_add(1, Relaxed);
+        assert!(!is_current(&shared, 7));
+    }
+
+    fn backend_error(description: &str) -> rodio::cpal::StreamError {
+        rodio::cpal::StreamError::BackendSpecific {
+            err: rodio::cpal::BackendSpecificError {
+                description: description.to_owned(),
+            },
+        }
+    }
+
+    #[test]
+    fn only_device_failures_are_classified_as_audio_device_loss() {
+        assert!(device_loss(&rodio::cpal::StreamError::DeviceNotAvailable));
+        assert!(device_loss(&backend_error("ALSA lib pcm.c: No such file or directory")));
+        assert!(device_loss(&backend_error("Device or resource busy")));
+        assert!(device_loss(&backend_error("Connection reset by peer")));
+        assert!(!device_loss(&backend_error("buffer underrun")));
+        assert!(!device_loss(&backend_error("invalid argument")));
+    }
+
+    #[test]
+    fn device_retries_back_off_and_announce_the_failure_once() {
+        let mut recovery = DeviceRecovery::default();
+        let start = Instant::now();
+
+        assert!(recovery.failed(start));
+        assert_eq!(recovery.retry_at, Some(start + device_retry_delay(1)));
+        assert!(!recovery.failed(start + device_retry_delay(1)));
+        assert_eq!(recovery.retry_at, Some(start + device_retry_delay(1) + device_retry_delay(2)));
+        assert!(!recovery.failed(start + device_retry_delay(1) + device_retry_delay(2)));
+        assert!(!recovery.failed(start + device_retry_delay(1) + device_retry_delay(2) + device_retry_delay(3)));
+        assert_eq!(recovery.retry_at, None);
+        assert!(!recovery.due(start + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_new_device_loss_after_recovery_is_announced_once() {
+        let mut recovery = DeviceRecovery::default();
+        let start = Instant::now();
+        assert!(recovery.failed(start));
+        recovery.recovered();
+        assert!(!recovery.announced);
+        assert_eq!(recovery.retry_at, None);
+        assert!(recovery.failed(start + Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn device_recovery_keeps_the_current_playback_state() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let player = Player::new(yt, || {});
+        player.shared.paused.store(false, Relaxed);
+        player.shared.position_ms.store(12_345, Relaxed);
+        let generation = player.shared.generation.load(Relaxed);
+        let epoch = player.shared.epoch.load(Relaxed);
+        let mut recovery = DeviceRecovery::default();
+
+        let now = Instant::now();
+        assert!(recovery.failed(now));
+        assert!(!recovery.failed(now + DEVICE_POLL));
+        assert!(!player.paused());
+        assert_eq!(player.position_ms(), 12_345);
+        assert_eq!(player.shared.generation.load(Relaxed), generation);
+        assert_eq!(player.shared.epoch.load(Relaxed), epoch);
     }
 
     #[test]
@@ -994,5 +1433,114 @@ mod tests {
         assert_eq!(second.by_ref().take(SILENCE_SAMPLES + 4).filter(|sample| *sample == 0.5).count(), 4);
         assert_eq!(shared.position_ms.load(Relaxed), 2000);
         assert!(queue(3000));
+    }
+
+    #[test]
+    fn the_spectrum_is_exposed_through_status_and_starts_disabled() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let player = Player::new(yt, || {});
+        let status = player.status();
+        assert!(!status.spectrum().enabled());
+        status.spectrum().set_enabled(true);
+        assert!(player.status().spectrum().enabled());
+    }
+
+    #[test]
+    fn decoded_chunks_feed_the_analyser_only_while_enabled() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+        let tone = tone_chunk(1, 440.0, frames);
+
+        analyse_chunk(&mut analyzer, &tone, false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+
+        shared.set_enabled(true);
+        analyse_chunk(&mut analyzer, &tone, false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+
+        let held = shared.snapshot().expect("stable frame");
+        shared.set_enabled(false);
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 880.0, frames), false);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
+    }
+
+    #[test]
+    fn a_new_epoch_or_stop_discards_the_previous_spectrum() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, frames), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+
+        reset_spectrum(&mut analyzer, &shared, 2);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+        analyse_chunk(&mut analyzer, &silent_chunk(2), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+
+        analyse_chunk(&mut analyzer, &tone_chunk(2, 440.0, frames), false);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().any(|value| *value > 0));
+        reset_spectrum(&mut analyzer, &shared, 2);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn pausing_holds_the_last_spectrum_frame() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        let frames = spectrum::WINDOW + 8 * spectrum::HOP;
+
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, frames), false);
+        let held = shared.snapshot().expect("stable frame");
+        analyse_chunk(&mut analyzer, &silent_chunk(1), true);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
+
+        reset_spectrum(&mut analyzer, &shared, 1);
+        assert!(shared.snapshot().expect("stable frame").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn load_seek_and_stop_invalidate_the_spectrum() {
+        let yt = Arc::new(ytm::Client::new(String::new()));
+        let mut player = Player::new(yt, || {});
+        let stale = [9u8; spectrum::BANDS];
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.load("song");
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.seek(1000);
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+
+        let before = player.spectrum.reset_epoch();
+        player.spectrum.publish(&stale);
+        player.stop();
+        assert!(player.spectrum.reset_epoch() > before);
+        assert!(player.spectrum.snapshot().expect("cleared").bands.iter().all(|value| *value == 0));
+    }
+
+    #[test]
+    fn draining_the_audio_source_does_not_change_the_spectrum() {
+        let shared = Arc::new(spectrum::Spectrum::new());
+        shared.set_enabled(true);
+        let mut analyzer = spectrum::Analyzer::new(shared.clone(), 48_000);
+        analyse_chunk(&mut analyzer, &tone_chunk(1, 440.0, spectrum::WINDOW + 8 * spectrum::HOP), false);
+        let held = shared.snapshot().expect("stable frame");
+
+        let state = Arc::new(Shared::default());
+        let (pcm, chunks) = mpsc::sync_channel(QUEUED_CHUNKS);
+        let chunks: Chunks = Arc::new(Mutex::new(chunks));
+        pcm.try_send(silent_chunk(1)).expect("queued chunk");
+        let mut source = PcmSource::new(chunks, state, Arc::new(|| {}));
+        assert_eq!(source.by_ref().take(SILENCE_SAMPLES).count(), SILENCE_SAMPLES);
+        assert_eq!(shared.snapshot().expect("stable frame").bands, held.bands);
     }
 }

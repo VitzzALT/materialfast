@@ -1,6 +1,5 @@
-- Sign in with Brave Origin or Helium on Linux as well
-- The media overlay now also works on Linux Wayland desktops that support layer shell, such as KDE Plasma, Sway and Hyprland. It does not work on GNOME, and Settings says so
-- On Linux Wayland, closing the window to the tray now really hides it (it leaves the taskbar and Alt+Tab while the music plays on), Quit in the tray menu works even when the window is minimized, and a desktop with no tray makes the close button quit as usual
-- Turning shuffle off puts the queue back in its normal order
-- Album names on an artist page open the album, and the artist name on an album page opens the artist
-- The queue panel now shows the whole queue, including songs that already played, and you can click any song to jump to it
+- Say hello to Nimbo: the first public release under the new name, for Windows.
+- If you used Tubefast on Windows, your library and sign-in move over automatically the first time Nimbo opens; nothing is deleted.
+- Download the Windows zip, unzip it anywhere, and run nimbo.exe; there is no installer.
+- Chromium, Helium, Edge and Waterfox now show their own icons in the sign-in picker.
+- Updates now arrive from the Nimbo releases page, and Scoop users update with `scoop update nimbo`.

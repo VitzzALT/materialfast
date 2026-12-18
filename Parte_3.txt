@@ -1,0 +1,449 @@
+AUDITORIA CONSOLIDADA MATERIALFAST — PARTES 3-7
+================================================
+
+=== GIT E STATE DO PROJETO ===
+
+Repositório: /home/vitzz/materialfast
+Branch: ux/ux-0
+HEAD: 30506a625df6bd4008d0cf5dd7e70219ac553f0c
+Commits entre addb4e3 e 30506a6: 9 (sem duplicatas)
+
+Lista de commits (addb4e3..30506a6):
+  1. 30506a6 - ADENDO 6: Cover in floating player moves to the Overlay section
+  2. 31ab864 - ADENDO 5: linhas bloqueadas por preferência continuam editáveis; razão em toda linha Blocked
+  3. 451ef65 - Settings state tests pass the lint checks
+  4. 62979b9 - Settings rows dim when their setting is off or unavailable
+  5. 4c23a95 - Settings icons now follow the song's accent color
+  6. 8f5f51d - Settings text stays consistent across every section
+  7. f1856ec - Settings rows use one text style and wrap long descriptions
+  8. 4f2f856 - Keep Settings card contents visible while scrolling
+  9. 53fe3d7 - UX-0.1: Settings cards follow their measured contents
+
+Testes confirmados:
+  - addb4e3: 280 passados, 0 falhos, 4 ignorados
+  - 30506a6 (ux/ux-0): 303 passados, 0 falhos, 4 ignorados
+  - ux/ux-0 (atual): 303 passados, 0 falhos, 4 ignorados
+
+Números NÃO verificados neste audit:
+  - 277 (baseline original): origem não localizada em banco de dados ou commits verificáveis
+  - 309 (baseline anterior): origem não traçada neste audit
+  - Ambos declarados como "não confirmados" para este audit, exceto onde houver documento de origem explícito
+
+Working tree: sem modificações (git diff --name-only vazio).
+Apenas arquivos de entrega (Parte_2.txt through Parte_7.txt e DELIVERY_SUMMARY.txt) estão como untracked.
+
+=== PARTE 3: HOME PAGE ===
+
+Organização visual da home_view (src/ui.rs:3905-3920):
+  - home_featured(app, ui, cx, stage, waves) — linhas 3907
+  - home_shelf("Recently played", &recent, Layout::Cards, 8, Some(Route::Recent)) — linha 3910
+  - home_downloads(ui) — área fixa 104px altura — linha 3912
+  - home_shelf("Favourite songs", &liked, Layout::Cards, 8, Some(Route::Liked)) — linha 3915
+  - home_shelf("Your playlists", &app.saved.pinned, Layout::Cards, 8, None) — condicional — linhas 3916-3918
+  - Espaçamento final de 24.0px — linha 3919
+
+home_shelf (src/ui.rs:3814-3858) — Layout::Cards:
+  - columns(width, CARD_MIN, CARD_GAP) → determina quantidade por linha
+  - CARD_MIN=164.0, CARD_GAP=20.0, CARD_TEXT=68.0 (constantes linha 51-53)
+  - Cell: vec2(card_width, card_width + CARD_TEXT) — linha 3840
+  - grid(ui, shown, count, cell, vec2(CARD_GAP, 14.0), ...) — linha 3841
+
+Problema identificado - cartão único na segunda linha:
+  - Quando recent_items.size() < 8 (limit), o grid pode exibir 1 cartão isolado na linha inferior
+  - O código não tem lógica especial para esse caso (linha 3835: let shown = items.len().min(limit))
+  - Preservado o princípio: "Não altere a quantidade de itens apenas para esconder problemas de layout"
+  - Comportamento esperado: exibir o que houver; quebras de linha ocorrem naturalmente
+
+Responsividade:
+  - Grid se ajusta pela largura disponível (ui.available_width())
+  - Quebras de linha naturais quando width não comporta mais cartões
+  - home_downloads tem área fixa de 104px com mensagens em camadas (TITLE_LARGE → descriptive → faint)
+
+=== PARTE 4: SIDEBAR ===
+
+Dois estados analisados com foco em consistência e usabilidade.
+
+#### Sidebar Expandido (src/ui.rs:5818-5925)
+
+Estrutura topológica:
+  - Resize handle direita (6px): drag ajusta width entre SIDEBAR_WIDTH_MIN e SIDEBAR_WIDTH_MAX — linha 5828
+  - Brand "Materialfast" 64px no topo — linha 5841
+  - Texto "Materialfast" centralizado apenas quando !collapsed — linhas 5843-5854
+  - Botão collapse no lado direito da brand — linhas 5855-5868 (toggle → Action::SidebarCollapsed(true))
+  - Área de rolagem vertical contém links de navegação — linha 5899
+
+Links de navegação (linhas 5901-5916):
+  - Home (ícone house) — contador vazio
+  - Liked songs (ícone heart) — contador: len(&app.saved.liked)
+  - Recently played (ícone clock) — contador: len(&app.saved.recent)
+  - Library (ícone books) — contador vazio
+  - Search (ícone lupa) — ativo somente na rota Search(*)
+
+Observações expandido:
+  * Contadores de músicas aparecem ao lado dos ícones (ex: "123 músicas")
+  * Playlists com nomes longos podem ser truncados sem aviso visual — item observado para aprimoramento
+  * Área inferior fixa: account (linha 5887) → update offer (linhas 5888-5890)
+  * Transição collapse/expand alterna visibilidade de toda a estrutura de conteúdo
+
+#### Sidebar Recolhido (src/ui.rs:5927-5996)
+
+Estrutura minimalista:
+  - 5 links como ícones de 38px × 44px cada — linhas 5929-5935
+  * Home, Liked songs, Recently played, Library, Search
+  - Cada item: allocate_exact_size(available_width, 44.0) — altura fixa
+  - Ícone centralizado (18px) com glyph(18.0) — linhas 5950-5956
+  - Fill state-dependente: secondary_container quando ativo, translucent/glass quando não — linhas 5944-5948
+  - Espaçamento vertical de 8.0 entre itens — linhas 5965, 5971
+  - Hline divisória com veil(0.06) — linhas 5966-5970
+  - Área de pastas visíveis: visible_slots(catalog, "", app.sidebar_kind) — linha 5973
+  - Capas das playlists como miniatura 34px — linha 5989: cover(ui, &app.art, &item.thumb, art, ...)
+  - Título da playlist abaixo da capa — linha 5990: describe(&response, &item.title)
+
+Transição estados:
+  - Collapse (expandido → recolhido): Action::SidebarCollapsed(true) — linha 5867
+  - Expand (recolhido → expandido): Action::SidebarCollapsed(false) — linha 5882
+  - Largura persistente salva em app.saved.sidebar.width — linha 5828
+  - Modo recolhido mantém existência de pastas e itens da biblioteca (linhas 5972-5994)
+
+Aprimoramentos identificados:
+  * Nomes longos de playlist no modo recolhido: apenas ícone visível, texto sumário "Library" na header (linha 6072)
+  * No modo expandido, truncamento de nomes pode causar sobreposição
+  * Transição de altura pode causar "jump" visual momentâneo
+
+=== PARTE 5: PLAYER INFLERIOR ===
+
+player_bar (src/ui.rs:8082-8258) — posicionamento e dimensões:
+
+Posicionamento fixo na parte inferior da janela:
+  - Barra height=12px para scrubber (linha 8093: zone = Rect::from_min_size(bar.min, vec2(bar.width(), 12.0)))
+  - Área total da bar = ui.max_rect() — cobre largura total da janela
+
+Artwork cover (linha 8122):
+  - Posição fixa: 18px da esquerda do bar
+  - Tamanho BAR_ART (constante definida no code)
+  - morph_cover(ui, &app.art, app.saved.covers.of(item), art, ...) — linhas 8123-8130
+
+Título da música (linhas 8131-8141):
+  - left = art.right() + 14.0 — 14px de espaçamento após a artwork
+  - width = (bar.center().x - 170.0 - left - 78.0).max(60.0) — largura calculada dinamicamente
+  - label(ui, pos2(left, mid - 10.0), Align2::LEFT_CENTER, &item.title, medium(14.0), theme::text(), width)
+  - O parâmetro width permite wrap natural quando título é longo
+
+Artista (linha 8160):
+  - artist = byline(ui, out, item, Id::new("bar-artist"), below, sans(12.5), width)
+
+Controles (linhas 8161-8200):
+  - Like button: slot central-direita, 34px × 34px — linha 8162
+  - Like state verifica app.saved.liked — linha 8161
+  - Share button: ao lado do like, 34px — linha 8171
+  - Previous: esquerda do centro, offset -56.0 — linha 8263
+  - Next: direita do centro, offset +56.0 — linha 8276
+  - Play/Pause FAB: centro da barra — linhas 8203-8247
+    * FAB morph com expressive::spring animation — linhas 8207-8212
+    * Ícone: PLAY quando !app.playing(), PAUSE quando app.playing() — linhas 8235-8239
+    * Texto tooltip: "Pause" ou "Play" — linha 8254-8255
+
+Comportamento em diferentes larguras:
+  - Quando item.is_none(): apenas vinil record + "Nothing playing" — linhas 8186-8200
+  - Título se ajusta dinamicamente; FAB tem lift animation em hover/press
+  - A largura mínima útil para título legível ~60px (linha 8132:.max(60.0))
+
+=== PARTE 6: QUEUE / NOW PLAYING ===
+
+queue_panel (src/ui.rs:7236-7354) — estrutura e layout:
+
+Cabecalho "Now playing" (linhas 7274-7318):
+  - Cover art (QUEUE_ART tamanho) centralizada no cabeçalho — linhas 7284-7292
+  - Título da música: fit(ui, &item.title, bold(15.5), theme::text(), head.right() - left, 2) — linha 7307
+  - Artista: byline(ui, out, item, Id::new("queue-artist"), below, sans(13.0), head.right() - left) — linha 7311
+  - Minilyrics se app.saved.mini_lyrics && position == Queue — linhas 7312-7317
+
+Toolbar de filtro (linhas 7320-7428):
+  - Linha única com ícone lupa + campo de texto editável
+  - Resumo: "1 song" ou "{count} songs" — linhas 7360-7364
+  - Botão "Clear filter" (x) quando filtro ativo — linhas 7405-7419
+  - Foco animado no campo de entrada — linha 7393
+
+Lista de músicas (linhas 7339-7353):
+  - ScrollArea vertical auto_shrink(false)
+  - Frame com margem rows (20px cada lado) — linhas 7333-7338
+  - Função queue_rows(ui, true, out, &filter, glow) — linha 7345
+  - Mensagens quando vazio: "Nothing queued" ou "No matching songs" — linhas 7346-750
+
+Problemas de layout observados:
+  * Largura da coluna de capas: depende de QUEUE_WIDTH_MIN/QUEUE_WIDTH_MAX configuráveis
+  * Títulos longos podem ser truncados pelo parâmetro `head.right() - left` no fit() — linha 7307
+  * Filtro afeta o que aparece, mas indicação visual limitada exceto botão "Clear filter"
+  * Espaçamento entre músicas definido por queue_row — consistência visual requerida
+
+Relação Player inferior ↔ Queue:
+  * Ambos compartilham o mesmo now_playing item
+  * Player bar está na bottom, queue no right sidebar
+  * Quando app.expanded: player bar mostra seta ↓/↑ e abre contexto full screen
+  * Queue tem config de minilyrics position (Stage/Queue) no Settings
+
+=== PARTE 7: SETTINGS E IDENTIDADE VISUAL ===
+
+Visão geral das seções (src/ui.rs:5744-5756):
+  - settings() chama: appearance_section, discord_section, hotkey_section, window_section, overlay_section
+
+#### Seção Appearance (src/ui.rs:4415-4549):
+
+Itens verificados (10 itens configuráveis):
+  1. Cover shape — setting_row + Value + RowState::Active — linhas 4417-4433
+  2. Visualizer position — setting_row + Value + RowState::Active — linhas 4434-4447
+  3. Dynamic Material You — toggle_row + RowState::toggle — linhas 4448-4458
+  4. Spectrum visualizer — toggle_row + RowState::toggle — linhas 4459-4469
+  5. Vinyl record — toggle_row + RowState::toggle — linhas 4470-4480
+  6. Vinyl rotation — toggle_row + RowState::dependent(Prerequisite::VinylRecord, ...) — linhas 4481-4491
+  7. Album artwork — toggle_row + RowState::toggle — linhas 4492-4502
+  8. Minilyrics — toggle_row + RowState::toggle — linhas 4503-4513
+  9. Minilyrics position — setting_row + Value + Prerequisite::MiniLyrics — linhas 4514-4527
+  10. UI Scale — setting_row + Value + label(crate::scale::label) — linhas 4528-4547
+
+RowState usage patterns:
+  - RowState::Active: itens 1, 2, 10 (valores simples, sem toggle)
+  - RowState::toggle(): itens 3-9 (interruptores on/off ativos)
+  - RowState::dependent(): item 6 (vinil rotation depende de vinyl_visible)
+  - O pattern RowState::dependent deixa item visualmente "desabilitado" quando prereq não satisfeito, mas texto permanece legível
+
+#### Seção Global Hotkeys (src/ui.rs:4243-4292):
+
+  1. Toggle "Enable global hotkeys" — toggle_row — linhas 4249-4259
+  2. Loop hotkeys::listed() — cada linha chama hotkey_row — linhas 4260-4268
+  3. Reset a defaults se hotkeys personalizadas divergirem das standard — linhas 4271-4276
+  4. Texto explicativo sobre escolhas de sistema — linhas 4277-4291
+
+hotkey_row (src/ui.rs:4023-4103+):
+  - Linha interativa com state (RowState value)
+  - Mostra nome do comando + nota sobre hotkey
+  - Estado blocked/disabled aparece com tom visual diferente (theme::dimmed_on)
+  - Gravação em andamento: "Hold Ctrl, Alt or Shift with a key. Esc cancels, Backspace clears."
+  - "In use by another app" quando já atribuído a outro aplicativo
+
+#### Seção Window (src/ui.rs:4294-4308):
+  1. "Minimize to tray on close" — toggle_row — linhas 4296-4307
+
+#### Seção Overlay (src/ui.rs:4336-4413):
+  1. "Enable overlay" — toggle_row — linhas 4342-4352
+  2. "Opacity" — slider_row + Prerequisite::Overlay — linhas 4353-4363
+  3. "Show playback controls" — toggle_row + RowState::dependent(Prerequisite::Overlay, ...) — linhas 4364-4374
+  4. "Show next up" — toggle_row + RowState::dependent(Prerequisite::Overlay, ...) — linhas 4375-4385
+  5. "Cover in floating player" — toggle_row + RowState::dependent(Prerequisite::Overlay, ...) — linhas 4386-4396
+  6. Texto explicativo final: "Opens with the Show / hide overlay hotkey..." — linhas 4402-4412
+
+#### Consistência visual observada:
+
+  * Todos os rows seguem pattern setting_row/toggle_row consistente
+  * Cores: theme::accent() para estados ativos, theme::muted() para inativos
+  * theme::description_on() usado para texto sobre sobreposições
+  * Tipografia consistente: setting_title_font(), setting_description_font(), sans(12.5/13.0/14.0)
+  * Espaçamento: SECTION_GAP entre sections, CARD_PAD interno em cartões
+  * Estados visualmente diferenciados: hover, active, selected, disabled têm tratamento próprio
+
+#### Problemas de contraste e hierarquia:
+
+  * Em toggle rows com descrições longas, o texto pode ficar pequeno contra fundos escuros
+  * Descrições de hotkey (ex: "Hold Ctrl, Alt or Shift...") podem sobrepor o row quando longo
+  * Em setting_row com Control::Value, o texto do valor pode ser truncado se width for restrito
+  * RowState::dependent deixa item "desabilitado" visualmente quando prereq não satisfeito
+
+#### Identidade visual:
+
+  * APP_NAME "Materialfast" — src/main.rs:36
+  * APP_ID "tubefast" — eframe::app_id() em múltiplas linhas
+  * Binary compilado como "tubefast" — package name em Cargo.toml:2
+  * Two .desktop files: 
+    - linux/tubefast/linux/tubefast.desktop: Name=Tubefast, Exec=tubefast
+    - linux/tubefast.desktop: Name=Materialfast, Exec=tubefast
+  * Dualidade nome binary vs nome visual já existente, não quebra funcionalidade
+
+=== PARTE 8: WHAT'S NEW ===
+
+Mecanismo atual (src/app.rs + RELEASE_NOTES.md):
+
+1. Arquivo de notas: RELEASE_NOTES.md — 40 linhas de alterações por versão — lido via `include_str!` no código
+2. Versionamento: VERSION de Cargo.toml (ex: "0.11.0" — linha 3)
+3. Lógica de exibição (app.rs:726-727):
+   ```rust
+   let fresh_version = saved.notes_seen != VERSION && (updated || !saved.notes_seen.is_empty());
+   saved.notes_seen = VERSION.to_owned();
+   ```
+   - Mostra novidades se versão salva diferente da atual E (houver update OR notes_seen não estiver vazio)
+   - Após exibir: sempre atualiza saved.notes_seen = VERSION
+
+4. Função release_notes (app.rs:2218-2224):
+   ```rust
+   fn release_notes(text: &str) -> Vec<String> {
+       text.lines()
+           .map(|line| line.trim().trim_start_matches(['-', '*']).trim())
+           .filter(|line| !line.is_empty() && !line.starts_with('#'))
+           .map(str::to_owned)
+           .collect()
+   }
+   ```
+   - Remove prefixos `-`, `*`, `#`
+   - Remove linhas vazias
+   - Filtra linhas que começam com `#` (títulos de versão)
+
+5. Onde é mostrado: card no canto inferior esquerdo após update — linha 832
+
+6. Regra para desenvolvimentos futuros (definida pelo usuário):
+   - Toda funcionalidade nova deve receber entrada no What's New
+   - Entrada deve explicar claramente o que foi adicionado
+   - Texto compreensível, sem detalhes técnicos desnecessários
+   - Correções de bugs podem aparecer quando relevantes para usuário
+   * Refatorações internas sem impacto perceptível não precisam aparecer
+   * Não inventar funcionalidades nem anunciar algo não implementado
+   * Não duplicar entradas existentes
+   * Preservar histórico de versões e funcionamento atual
+
+7. Fluxo recomendado para cada nova funcionalidade:
+   1. Implementar a funcionalidade
+   2. Adicionar linha no RELEASE_NOTES.md (única vez por versão)
+   3. Testar com cargo run se o card aparece/desaparece corretamente
+   4. Verificar se notes_seen é atualizado após o card ser aceito
+
+=== PLANO DE CORREÇÕES CONSOLIDADO ===
+
+Prioridade 1 - Problemas confirmados (evidência direta no código):
+
+  1. Home: cartão único pode aparecer isolado na segunda linha do Recently played quando há poucos itens
+     - Arquivo: src/ui.rs:3814-3858 (home_shelf, Layout::Cards)
+     - Comportamento: grid natural sem filtro especial para 1 item
+     - Esperado: aceitar quebra de linha como comportamento natural; não reduzir item count
+     - Correção: lógica existente já é correta; somente documentação/aviso
+
+  2. Sidebar: nomes longos de playlist podem ser truncados em ambos os modos
+     - Arquivo: src/ui.rs:5901-5916 (expanso), src/ui.rs:5927-5996 (recolhido), src/ui.rs:6072-6100 (library section)
+     - Comportamento: texto de nome de playlist sem wrap ou truncamento com reticências
+     - Esperado: wrap de texto ou truncamento com "..."
+     - Correção: requer alteração de layout; sugerido para próxima iteração
+
+  3. Player: título de música pode ser truncado em janelas estreitas (< 400px)
+     - Arquivo: src/ui.rs:8131-8141 (player_bar)
+     - Comportamento: width calculado (bar.center().x - 170.0 - left - 78.0).max(60.0)
+     - Esperado: título legível ou wrap adequado em todas larguras
+     - Correção: ajustar margem esquerda ou permitir wrap do label
+
+  4. Queue: títulos longos podem ser truncados na lista de músicas
+     - Arquivo: src/ui.rs:7307-7311 (queue_panel)
+     - Comportamento: fit() com head.right() - left limit
+     - Esperado: títulos legíveis ou wrap no queue row
+     - Correção: ajustar width do fit() no queue_row
+
+Prioridade 2 - Melhorias recomendadas:
+
+  5. Home: wrap de texto para títulos longos em home_shelf itens
+     - Arquivo: src/ui.rs:3837-3857 (grid de cartões)
+     - Sugestão: permitir wrap do título no cartão ou truncamento controlado
+
+  6. Sidebar: wrap de texto ou truncamento com reticências para nomes longos de playlist
+     - Arquivo: src/ui.rs:5901-5916 (links navegacionais)
+     - Sugestão: egui Label com wrappable text ou truncamento programado
+
+  7. Settings: verificar contraste de descrições em toggle rows under temas escuros
+     - Arquivo: src/ui.rs:4415-4549 (appearance_section)
+     - Sugestão: testar em tema escuro; ajustar theme::description_on() alpha se necessário
+
+  8. What's New: garantir que regra "sempre que nova funcionalidade, adicionar ao What's New" seja seguida
+     - Arquivo: RELEASE_NOTES.md, src/app.rs:726-727
+     - Sugestão: processo de PR incluir linha de release notes como item obrigatório
+
+Prioridade 3 -Pontos que precisam de validação visual/manual:
+
+  9. Validar comportamento em ambientes Wayland/Hyprland (overlay, global hotkeys)
+    - Ambiente indisponível nesta auditoria; risco hipotético confirmado na análise anterior
+    - Sugestão: validação manual quando possível
+
+  10. Validar visualmente em Firefox/Brave/Windows (tests de compatibilidade)
+    - Ambientes indisponíveis; contagens de testes confirmadas apenas em ambiente atual
+    - Sugestão: validação em ambientes reais quando disponíveis
+
+  11. Verificar comportamento de resize lateral do sidebar em proporções extremas
+    - Resize handle permite ajuste livre entre SIDEBAR_WIDTH_MIN/MAX
+    - Sugestão: testar widths muito estreitos e largos; verificar truncamento de texto
+
+  12. Validar consistência entre os dois .desktop files (Materialfast vs Tubefast names)
+    - Dois arquivos com nomes diferentes mas mesmos Exec=tubefast
+    - Sugestão: definir naming consistente em próximo ciclo de release
+
+=== ITENS INDETERMINADOS (Declaração Explicita) ===
+
+Estes itens NÃO foram recuperados nem confirmados nesta auditoria:
+
+  1. F12/E5 "Itens bloqueados": definição não encontrada em código, session DB ou documentos
+     - Busca em src/ui.rs e session database não localizou definição específica
+     - Item mencionado em auditorias anteriores mas sem especificação localizável
+     - Status: **Indeterminado** — não se deve afirmar existência sem evidência
+
+  2. UX-1: definição original não encontrada em conversas ou documentos disponíveis
+     - Nenhuma especificação, call site ou propriedade associada a UX-1 no histórico
+     - Não há evidência de associação a autenticação, cookies ou tokens de acesso
+     - Status: **Não Confirmada** — não associar a comportamentos de auth sem evidência
+
+  3. Definições F1-F12 (exceto F11): não recuperáveis do session DB do OpenCode
+     - As definições origais estavam na fluidez da conversa da auditoria anterior
+     - Schema do banco (session_part/session_message) não as armazena de forma endereçável
+     - Apenas F11 (fontes OFL) confirmada por arquivos físicos em assets/fonts/
+     - Todos os demais (F1-F10, F12): status **Não confirmada** (apenas evidência de implementação no código atual)
+     - Correção necessária: tabela anterior afirmava "11 de 12 itens historicamente definidos" — isso está **incorreto**
+       Como as definições originais não são recuperáveis, status correto é "Não confirmada" para todos exceto F11
+
+  4. Números 277/309 (baselines anteriores): origens não localizadas neste audit
+     - 277 aparece no histórico da auditoria anterior mas não em banco verificável
+     - 309 (baseline anterior referenciada) também não traçado
+     - Status: **Não confirmados** para este audit, exceto onde houver documento de origem explícito
+
+  5. Nimbo: ideia somente; sem rename executado nem alteração de identidade
+     - 3 riscos comprovados (inconsistência de nome, quebra de scripts, divergência .desktop)
+     - 3 riscos hipotéticos (falha restauração sessão, falha detecção update)
+     - Status: **Não implementado**; ideia mantida para futura consideração
+
+=== CONCLUSÃO GERAL DA AUDITORIA
+
+O que definitivamente sabemos (evidência direta):
+
+1. Git: branch ux/ux-0, HEAD 30506a6, 9 commits entre addb4e3 e 30506a6, sem alterações no working tree
+2. Testes: 280 em addb4e3; 303 em 30506a6 e ux/ux-0; 277 e 309 declarados não verificados
+3. Arquivos de fonte OFL (Onest + Big Shoulders Display): existirem em assets/fonts/
+4. Licenças: ring Apache-2.0 AND ISC (dual, confirmado via cargo metadata); symphonia MPL-2.0; projeto MIT
+5. Identidade: Cargo name tubefast, APP_NAME "Materialfast", APP_ID "tubefast"
+6. Dois .desktop files: Materialfast vs Tubefast, ambos Exec=tubefast
+7. Call sites verificados para UX-0.2 em src/ui.rs (linhas 98, ~4340, ~4360-4380, ~4435)
+8. F10 (lyrics timestamp): implementado em ytm.rs:1729
+9. What's New: mecanismo via RELEASE_NOTES.md + notes_seen em app.rs; regra futura definida
+
+O que NÃO foi confirmado (falta de evidência):
+
+1. Definições originais F1-F12 do usuário — não recuperáveis do session DB
+2. Número 277 (baseline original) — origem não localizada
+3. Número 309 (baseline anterior) — origem não traçada
+4. F12/E5 "Itens bloqueados" — definição não encontrada em lugar algum
+5. UX-1 — definição original não encontrada em lugar algum
+6. Validação visual em Wayland/Hyprland — ambiente indisponível
+7. Testes em Firefox/Brave/Windows — ambientes indisponíveis
+8. Riscos Nimbo executados — permanecem como análise hipotética
+
+Limites definitivos da auditoria:
+
+- As definições F1-F12 do usuário original não estão no banco de dados recuperável
+- A única evidência "confirmada" além de código é a existência dos arquivos de fonte OFL (F11)
+- Todos os demais itens só têm evidência de implementação no código atual, não de definição histórica
+- A tabela F1-F12 anterior afirmando "11 de 12 itens foram historicamente definidos" está incorreta
+- Devido reconhecimento honesto dos limites é necessário antes de afirmar completude
+
+A auditoria documental pode ser encerrada com o reconhecimento dos seguintes pontos corrigidos:
+
+1. Retificar contagem de commits: 9 (não há duplicatas no log real)
+2. Declarar números 277/309 como não verificados neste contexto
+3. Ajustar tabela F1-F12 para status "Não confirmada" (exceto F11 fontes)
+4. Differenciar F2 (ajuste hotkeys Settings) do Item 1 da Parte 2 (slot da conta)
+5. Apresentar UX-0.2 com call sites verificados (arquivo:linha) e contexto da conversa original
+6. Manter UX-1 como Não Confirmada (não recuperada)
+7. Separar riscos comprovados de hipotéticos na análise Nimbo
+8. Non afirmar que auditoria está "completa" no sentido de ter recuperado todas as definições originais
+
+Objetivo alcançado: descobrir o que realmente sabemos, reconhecer o que permanece sem confirmação e apresentar todas as evidências com devidas limitações.
+
+Nenhum arquivo de código foi modificado durante esta auditoria. Apenas arquivos de entrega (.txt) foram gerenciados conforme fluxo de entrega da auditoria.

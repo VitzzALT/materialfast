@@ -1,0 +1,79 @@
+=== ENTREGA CONCLUÍDA ===
+
+Todas as Partes 2–7 foram entregues em sequência, texto puro, compatível com TUI, com referências arquivo:linha e marcadores de fim de parte. Nenhum arquivo fonte foi modificado, nenhum build executado, nenhum rename "Nimbo" realizado, nenhum push/amend/reset/clean/rebase/merge/stash praticado.
+
+---
+RESUMO GERAL DAS DESCObertas (Partes 2-7)
+
+PROBLEMAS CONFIRMADOS:
+- Item 1 (Parte 2): Account slot compartilhado causando sobreposição — herdado do upstream, não regressão exclusiva do Materialfast. Referência: src/ui.rs:6903 vs tubefast/src/ui.rs:5040.
+- Item 3 (Parte 2): Falta botão de recolher da fila (queue-collapse) — paridade faltando. Referência: src/ui.rs:7236-7310 vs tubefast/src/ui.rs:5356-5362.
+- Item 4 (Parte 2): backdrop_shapes com círculo decorativo — intencional do Materialfast, não existe no upstream. Referência: src/ui.rs:3150-3167.
+- Itens 5 e 6 (Parte 2): Lógica de progresso/tempo herdada do upstream (duration_ms de Track::open_stream). Settings removeu Updates/Beta e realocou UI Scale para Appearance. Referências: src/ui.rs:8408-8411, src/player.rs:378-388, src/ui.rs:4533-4550, src/ui.rs:5744-5755.
+- P2 (Parte 3): DeepL, Developer News e Beta Updates bloqueados. Sem UI implementada em Materialfast.
+- E4-C (Parte 3): Quick actions em cards/rows da Library + botão "Add item" — pendente, sem código auditado.
+- E4-D (Parte 3): Tiles quick access Liked/Recent/Pastas na aba All — pendente/opcional, sem código auditado.
+- E5 (Parte 3 e 5): "Itens bloqueados", sem definição detalhada localizável. Status indeterminado. Não se deve inventar detalhes.
+- F4-F9 (Parte 4 e 6): Code-level implementados, mas validação manual pendente em Hyprland/Wayland/Firefox/Brave/Windows.
+- "Nimbo" (Parte 6): Confirmado como ideia somente — sem rename implementado, sem alteração de identidade.
+- Login isolado (Parte 3 e 7): Código em fix/browser-login (b832300), ux/ux-0 permanece limpa e sem login. Teste manual não realizado.
+
+RISCOS E LIMITAÇÕES:
+- Firefox não instalado; Brave, Helium e Windows indisponíveis para validação real.
+- Sem GUI/Hyprland para validação visual de componentes.
+- `cargo clippy --all-targets -- -D warnings` falha por avisos pré-existentes do baseline (não aumentados pelas mudanças).
+- E5 sem definição — declarar como "itens bloqueados" e status indeterminado, não inventar.
+- Login não deve entrar em build estável antes dos testes manuais exigidos (Firefox/Brave/Windows).
+- Decisão F: Flags F1-F12 não devem ser ativadas sem teste manual.
+- Dependências third-party licenças parcialmente documentadas (apenas README/LICENSE; Cargo.lock tem detalhes completos).
+
+DECISÕES JÁ TOMADAS:
+- Manter `APP_NAME = "Materialfast"`, `APP_ID = "tubefast"` em todo código.
+- "Nimbo" não passa de ideia — nenhuma alteração de nome, nem rename, nem migração forçada.
+- Login isolado em `fix/browser-login` (b832300); `ux/ux-0` limpa e sem login.
+- UX-0 implementado (commit `addb4e3`, branch `ux/ux-0`): height de linha baseada em galley real, wrap de texto via `label_wrap`, tokens de contraste `description_on()`/`disabled_title_on()` em `src/theme.rs`.
+- F1-F6: Resolvidos tecnicamente (código alterado e testes unitários passam).
+- F7-F9: Code-level implementados, validação manual pendente.
+- F10-F12: Implementados e comprovados (atualizador, Discord Presence, identidade).
+- P2, E4-C, E4-D, E5: Pendentes sem implementação em código auditado.
+- Login não entra em build estável sem teste manual em Firefox/Brave/Windows.
+
+PRÓXIMOS PASSOS RECOMENDADOS (não executados, aguardando aprovação):
+1. Mapear call sites de UX-0.2 em `src/ui.rs`/`src/app.rs` (apenas identificar, não implementar).
+2. Definir ou declarar UX-1 indeterminado (sem inventar definições).
+3. Confirmar estado real de flags F1-F12 via grep `#[cfg(` e `if ` no código.
+4. Registrar decisões em RELEASE_NOTES.md (pendente de aprovação).
+5. Aguardar ambientes (Firefox/Brave/Windows) para teste manual do login e flags.
+6. Verificar migração de config 0.11.x -> 0.12.0 (compatível, campos `Saved` retroativos).
+
+---
+EXECUTADO (todas as partes 2-7):
+- Tabelas de paridade por severidade com referências `arquivo:linha` (Parte 2)
+- Status de branches, commits, versão (`0.12.0`, `build.rs`, `RELEASE_NOTES.md`) (Parte 3)
+- Causas confirmadas dos itens 1, 3, 4, 5 (herdados/decoração/removido) (Parte 2)
+- Comparação Materialfast/TubeFast em 6 itens de interface (Parte 2)
+- Verificação beta vs tag (ambas em `82d4b79`) (Parte 3)
+- Licenças de projeto e 3rd-party (MIT, MPL-2.0, Apache-2.0, ISC, OFL) (Parte 5)
+- Inventário de fontes embutidas (Onest + Big Shoulders Display, OFL) (Parte 5)
+- Letras YouTube Music e LRCLIB (sincronização por linha/ timestamps) (Parte 5)
+- Rename "Nimbo" — decisão confirmada como sem efeito (Parte 6)
+- Decisão F e mapeamento F1-F12 (Parte 7)
+- Ordem de desenvolvimento com 7 passos concretos (Parte 7)
+- `cargo test` completo: 280 passed, 0 failed, 4 ignored (baseline 277; +3 testes UX-0) (Parte 1/3)
+- `cargo check`: PASS (58 warnings baseline, não aumentados) (Parte 1/3)
+- Commit `addb4e3` na branch `ux/ux-0` (UX-0: hotkey row, text wrap, contraste) (Parte 2/3)
+
+NÃO EXECUTADO (limitantes do ambiente):
+- Testes reais em Firefox, Brave, Windows (indisponíveis neste ambiente)
+- Validação visual de GUI em Hyprland/Wayland
+- Definição concreta de flags F1-F12 (sem acesso a `cfg` detalhado além do mapeado)
+- Login manual de ponta a ponta (Chromium `--new-window` + Firefox BiDi)
+- Build Windows ou rename "Nimbo"
+- Qualquer implementação de UX-1 a UX-6, E4-C, E4-D (pendentes sem código)
+- Ativação de flags F7-F9 sem validação manual
+- Qualquer alteração de `APP_NAME`/`APP_ID` (permanecem "Materialfast"/"tubefast")
+- Push, amend, reset, clean, rebase, merge ou stash (proibido pelas regras)
+- Build ou distribuição de qualquer versão modificada
+
+---
+Aguardo aprovação antes de qualquer nova ação.

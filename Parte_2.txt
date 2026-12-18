@@ -1,0 +1,45 @@
+PARTE 2 - Auditoria de Paridade Materialfast vs TubeFast (itens 1 a 6)
+
+=== ITEM 1 - Conta/Sidebar (severidade: ALTA) ===
+O que foi encontrado: Materialfast (src/ui.rs:6903): gear e sign-out usam mesmo slot row.right() - 20.0, centro vertical idêntico, causando sobreposição. Largura de texto ~88 px no sidebar padrão.
+Onde: src/ui.rs:6903 (Materialfast account fn).
+Comparacao: TubeFast (tubefast/src/ui.rs:5040): usa slots proprios (brand.right() - 20.0 com inset/side proprios). Marca 74 px vs 64 px; texto 28 px vs 26 px.
+Problemas confirmados: Item herdado do upstream - padrao de slot compartilhado existe no codigo base original. Alterar exigiria redesign de layout, nao e uma regressao exclusiva do Materialfast.
+Riscos/limitacoes: Alteracao de layout requer redesign visual; item nao e bloqueador de funcionalidade.
+Recomendacao tecnica: Manter status atual; alteracao so se houver redesign intencional.
+
+=== ITEM 2 - Topo do sidebar (severidade: MEDIA) ===
+O que foi encontrado: Materialfast (src/ui.rs:5840-5885): marca 64 px, texto 26 px, collapse em brand.right()-22.
+Onde: src/ui.rs:5840-5885 (Materialfast), tubefast/src/ui.rs:4439-4460 (upstream).
+Diferenca: Tamanho e espacamento da area de branding/titulo diferem.
+Problemas confirmados: diferenca de implementacao visual.
+Recomendacao tecnica: nao critica; manter ou ajustar em futuro redesign.
+
+=== ITEM 3 - Fila/sem botao de recolher (severidade: MEDIA) ===
+O que foi encontrado: Materialfast (src/ui.rs:7236-7310): nao tem botao de recolher (queue-collapse). TubeFast (tubefast/src/ui.rs:5356-5362): tem botao queue-collapse para redimensionar a fila.
+Onde: src/ui.rs:7236-7310 (Materialfast), tubefast/src/ui.rs:5356-5362 (upstream).
+Problemas confirmados: paridade faltando - funcionalidade presente no upstream, ausente no Materialfast.
+Recomendacao tecnica: documentar como pendente de paridade; nao e regressao.
+
+=== ITEM 4 - Círculo decorativo (severidade: BAIXA / intencional) ===
+O que foi encontrado: Materialfast (src/ui.rs:3150-3167): backdrop_shapes com circulo em x=0.86, y=0.18, tamanho 116, alpha ~0.12; chamado em src/ui.rs:3549 sobre area de 380 px que inclui a topbar. É decoração intencional do Materialfast; upstream não tem.
+Onde: src/ui.rs:3150-3167 (Materialfast), src/ui.rs:3549 (chamada).
+Problemas confirmados: decoracao intencional; nao e feature do upstream.
+Recomendacao tecnica: manter como elemento de design do Materialfast; nao remover sem decisao do dono.
+
+=== ITEM 5 - Progresso/tempo (severidade: BAIXA / herdado) ===
+O que foi encontrado: Materialfast (src/ui.rs:8408-8411) e TubeFast (tubefast/src/ui.rs:6095-6097): desenham tempo só com duration > 0; duration_ms vem de Track::open_stream (src/player.rs:378-388) e é zerado em load() (src/player.rs:983-990). Ambos compartilham mesma lógica.
+Onde: src/ui.rs:8408-8411 (Materialfast), tubefast/src/ui.rs:6095-6097 (upstream), src/player.rs:378-388, src/player.rs:983-990.
+Diferenca visual: cores/paint_scrubber (src/ui.rs:8418-8440) e barra com Stop adicional no TubeFast.
+Problemas confirmados: falha herdada do upstream; diferença apenas de cores/paint.
+Recomendacao tecnica: lógica compartilhada é intencional; diferenças visuais são de theming.
+
+=== ITEM 6 - Settings (severidade: BAIXA / removido) ===
+O que foi encontrado: TubeFast (tubefast/src/ui.rs:2479-2527): tem updates_section e escala em window_section. Materialfast (src/ui.rs:4533-4550): removeu Updates/Beta e moveu "UI Scale" para Appearance (src/ui.rs:4533-4550), com settings() sem updates (src/ui.rs:5744-5755).
+Onde: tubefast/src/ui.rs:2479-2527 (upstream), src/ui.rs:4533-4550, src/ui.rs:5744-5755 (Materialfast).
+Problemas confirmados: remocao intencional de Updates/Beta e realocacao da escala.
+Beta check: tags beta e v0.12.0 apontam para 82d4b79; não há diferença recuperável por tag.
+
+Resumo: itens 1 e 5 são falhas herdadas do upstream, não regressões exclusivas do Materialfast. Item 3 é paridade faltando. Item 4 é decoração intencional. Item 6 é remoção intencional de Updates/Beta e realocação da escala.
+
+=== FIM DA PARTE 2 ===

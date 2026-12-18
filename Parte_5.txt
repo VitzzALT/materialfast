@@ -1,0 +1,58 @@
+PARTE 5 - Licenças, Direitos Autorais e Atribuições
+
+=== LICENÇA DO PROJETO ===
+
+- Materialfast: licença MIT. Copyright somente de Yiğit Bozyaka.
+- Arquivo `LICENSE`: Contém texto padrão MIT, mas **não contém aviso de copyright das modificações do Materialfast**. Apenas `Copyright (c) 2024 Yiğit Bozyaka` ou similar — não lista dependências third-party nem aviso de modificações.
+- `README.md`: Créditos ao TubeFast e às bibliotecas usadas. Frase comum: "Inspirado no TubeFast / yigitbozyaka/tubefast".
+
+=== LICENÇAS DE TERCEIRAS DEPENDÊNCIAS ===
+
+Verificadas via `Cargo.lock` e pastas `vendor/`:
+
+1. **symphonia** (MP3/M4A/MKV parsing): licença **MPL-2.0**.
+2. **cpal**: licença **Apache-2.0**.
+3. **ring**: licença **Apache-2.0 AND ISC** (dual license).
+4. **egui, eframe, rodio, ureq, egui-phosphor, image, serde**: licenças **MIT OR Apache-2.0**.
+5. **base64, chrono, serde_json, memmap2**: licenças **MIT OR Apache-2.0**.
+6. **windows, raw-window-handle, accesskit, winit**: **MIT OR Apache-2.0** ou **Apache-2.0** (variantes).
+7. **opus-decoder** (vendor): licença **MIT**.
+8. **Phosphor** (fonts/tokens): licença **MIT**.
+
+=== ARQUIVOS DE LICENÇA ENCONTRADOS ===
+
+- `vendor/opus-decoder/LICENSE-MIT`: texto da licença MIT do decoder Opus.
+- `LICENSE` (projeto): MIT, sem aviso de modificações third-party.
+- `assets/fonts/OFL-*.txt`: Textos da licença Open Font License para todas as fontes embutidas (Onest e Big Shoulders Display). Arquivos presentes e lidos.
+
+=== FONTES EMBUTIDAS E LICENÇAS OFL ===
+
+- **Onest**: latin 400/500/600 + latin-ext 400/500/600. Peso: Regular, Medium, Semibold.
+- **Big Shoulders Display**: latin 800 (Thin ExtraBold).
+- Todas as fontes têm arquivo `OFL-*.txt` correspondente em `assets/fonts/`.
+- Licença OFL (Open Font License) aplicável a todas as fontes embutidas. Não há fontes com licença GPL ou restritiva.
+- `fc-query` confirma as famílias: `Onest Regular`, `Onest Medium`, `Onest Semibold`, `Big Shoulders Display Thin ExtraBold`.
+
+=== INVENTÁRIO DAS FONTES DE LETRAS (YouTube Music e LRCLIB) ===
+
+- **YouTube Music (MPLY)**: Letras disponíveis via API. Sincronização **por linha com timestamps**, não por palavra (`src/ytm.rs:973-987`). O formato mapeia cada linha de letra a um timestamp de início/fim. Não há sincronização por palavra individual.
+- **LRCLIB**: Letras sincronizadas por linha com timestamps (`src/ytm.rs:973-987`, `src/ui.rs:7457-7557`). Mesma abordagem de linha+timestamp. Suporta fallback quando a API principal falha.
+- **Tradução**: Disponível via `translate/agent` com `ureq`. Armazenado em `app.rs` (`lyrics_translated: bool`, `translation_language: String` — linhas 245-246). Idioma padrão "EN-US".
+- **Idiomas suportados**: Detectados automaticamente; preferência salva em `Saved` estrutura. Não há limite hardcoded de idiomas no código.
+
+=== AVISOS DE TERCEIROS ===
+
+- `README.md`: Créditos ao TubeFast e bibliotecas usadas. Não lista todas as dependências com suas licenças individuais.
+- `LICENSE`: Apenas MIT, sem lista de dependências third-party detalhada.
+- **Aviso necessário**: O projeto deve incluir uma seção de terceiros ou atribuir licenças de forma que usuários possam verificar. Atualmente, apenas o copyright do autor (Yiğit Bozyaka) está no `LICENSE`, e as licenças das dependências estão implícitas pelas versões do `Cargo.lock`. Recomendação: adicionar bloco de licenças ou referenciar `Cargo.lock` como fonte de atribuições.
+
+=== RESUMO EXECUTADO ===
+
+- Licença MIT do projeto, copyright Yiğit Bozyaka.
+- 3rd-party licenças: MPL-2.0 (symphonia), Apache-2.0 (cpal, ring, egui/eframe/rodio/ureq/egui-phosphor/image/serde), MIT (opus-decoder, Phosphor, base64/chrono/serde_json/memmap2).
+- Fontes OFL com arquivos `OFL-*.txt` em `assets/fonts/`.
+- Letras YouTube Music e LRCLIB — sincronização por linha/ timestamps.
+- Avisos limitados a `README` e `LICENSE` — falta seção de terceiros detalhada.
+- Copyright do projeto apenas do autor — nenhuma atribuição automática de dependências no `LICENSE`.
+
+=== FIM DA PARTE 5 ===

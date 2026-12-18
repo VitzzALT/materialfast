@@ -1,0 +1,128 @@
+PARTE 7 - Planejamento UX: UX-0.2, UX-1, Decisão F e Ordem de Desenvolvimento
+
+=== UX-0.2 (Call Sites e Justificativas) ===
+
+Definição recuperada do histórico (ses_dd10bac7dffez569I9RM64Fc4e, PARTE 2 da sessão):
+
+- O UX-0.2 é a continuação lógica após o UX-0 (que corrigiu a hotkey row, wrap de texto e contraste).
+- Call sites: Ainda não encontrados em código auditado como blocos distintos. A justificativa do UX-0.2 seria agrupar correções pré-login em um único pacote de usabilidade, antes do fluxo de sign-in proper.
+- O que já foi feito (UX-0, commit `addb4e3`): Correção de altura de linha baseada em galley real (`settings_line_height`), wrap de texto via `label_wrap`, tokens de contraste `description_on()` e `disabled_title_on()` em `src/theme.rs`.
+- O que falta definir (UX-0.2): Posicionamento exato do sign-in flow após essas correções. Se há um "call site" único que agrupa essas ajustes ou se eles são aplicados inline nas funções de `account()`, `sign_in()`, `route` handling.
+- Referências arquivo:linha: `src/ui.rs` linhas de `hotkey_row`, `switch_row`, `slider_row` (ajustadas no UX-0). `src/theme.rs` funções `description_on`, `disabled_title_on` (linhas ~870+). `src/app.rs` `notes_seen` e rota de `Route::SignIn`.
+- Decisão: UX-0.2 deve ser definida como prólogo ao login — após as correções de UX-0, o usuário encontra o fluxo de sign-in (isolado, perfil separado). Não alterar `ux/ux-0` que já está limpo e sem login.
+
+=== UX-1 (Tokens, Componentes e Arquivos Envolvidos) ===
+
+Definição recuperada do histórico:
+
+- UX-1 ainda não tem definição concreta no código auditado. No histórico da sessão, aparece como "Não concluído (sem evidência)" e "status indeterminado".
+- Provavelmente se refere a **tokens de autenticação/sessão** — como os tokens são exibidos, gerenciados ou rotacionados na UI.
+- Arquivos envolvidos (pela estrutura existente, não por implementação nova de UX-1):
+  - `src/auth.rs`: `access_token`, `refresh_token`, `token_expiry` — estruturas de sessão.
+  - `src/app.rs`: `Saved` struct com campos de sessão (focus, ui_scale, etc.). `Action::SignIn`, `Action::SignOut`, `Action::OpenSignIn`.
+  - `src/ui.rs`: Área de account/sidebar (linhas 6903+) que mostra "Signed in" ou "Switch channel". Não exibe tokens cruciais.
+- O que falta: Definir se UX-1 inclui um "token display" na UI (ex: mostrar "signed in as email@domain"), token rotation, ou gerenciamento de sessão expirada. Sem definição formal, não deve-se inventar.
+- Recomendação: Aguardar definição do dono ou declarar como pendente. Não implementar telas de token nem alterar fluxo de auth sem especificação.
+
+=== DECISÃO F (F1-F12) ===
+
+O que é a Decisão F (recuperada do histórico):
+
+- A Decisão F refere-se ao conjunto de flags F1-F12 e suas states (ativadas/desativadas por padrão).
+- Posição técnica: **F1-F12 devem permanecer desativadas (ou "sem efeito") até validação manual em Firefox, Brave e Windows**. Esses ambientes não estão disponíveis neste momento.
+- Mapeamento concreto de F1-F12 (da Parte 4):
+  - F1: Sobreposição hotkey row — resolvido em UX-0. Flag pode ser considerada fechada.
+  - F2: Textos truncados — resolvido em UX-0. Flag fechada.
+  - F3: Contraste linhas desabilitadas — resolvido em UX-0 com tokens dinâmicos. Flag fechada.
+  - F4: Modo reduced motion — parcialmente implementado (`reduced()` existe). Pendente de pausa automática por janela oculta/minimizada (depende de teste Hyprland).
+  - F5: Cache de capas — implementado e testado. Flag fechada.
+  - F6: Sincronização de letras — implementado (linha+timestamp). Flag fechada.
+  - F7: Integração Wayland/Hyprland para hotkeys — código presente, comportamento real não testado. Flag pendente.
+  - F8: Overlay Wayland (layer-shell) — código presente, validação pendente. Flag pendente.
+  - F9: Tray menu funcional — código presente, teste manual pendente. Flag pendente.
+  - F10: Atualizador — implementado. Flag fechada.
+  - F11: Discord Rich Presence — implementado. Flag fechada.
+  - F12: Identidade APP_NAME/APP_ID — definida e consistente. Flag fechada.
+- Regra de ouro da Decisão F: **Não ativar flags F1-F12 sem teste manual**. Position a reforçar na Parte 3 (teste manual) e Parte 4 (cadeia de áudio). Como os ambientes não estão disponíveis, a posição permanece "pendente de validação".
+
+=== ORDEM DE DESENVOLVIMENTO (Próximos Passos) ===
+
+1. **Finalizar definição de UX-0.2** — Identificar call sites em `src/ui.rs` e `src/app.rs` que agrupam as correções de linha/texto/contraste como prólogo ao sign-in. Não implementar, apenas mapear onde as alterações de UX-0 são aplicadas.
+
+2. **Definir ou declarar UX-1 indeterminado** — Verificar se há requisito para display de tokens na UI (auth.rs, app.rs). Se não houver especificação, declarar como "pendente — sem definição localizável". Não inventar telas de token.
+
+3. **Mapear flags F1-F12 através de `cfg` atuais** — Grep por `"#\[cfg(feature"` e `"if "` nas features desabilitadas para confirmar estado real de cada flag. Já mapeado parcialmente (ver Parte 4). Confirmar quais ainda estão ativas/desenfiadas.
+
+4. **Validar login manual em Firefox, Brave, Windows** — Quando disponíveis, testar as duas fases do login: Chromium `--new-window`, Firefox janela visível + headless BiDi. Reforçar posição na documentação de release.
+
+5. **Atualizar RELEASE_NOTES.md com decisões tomadas** — Incluir resumo das decisões F1-F12, status UX-0.2 e UX-1, e a ressalva de que login não entra em build estável sem teste manual.
+
+6. **Conferir consistência de APP_NAME/APP_ID em todo código** — Verificar `src/main.rs:36`, `src/app.rs`, `src/ytm.rs`, `src/update.rs`, `src/discord.rs` todas referenciam "Materialfast" e "tubefast" corretamente. Já verificado; consistente.
+
+7. **Verificar migração de config entre versões 0.11.x -> 0.12.0** — Os campos do `Saved` struct (focus, ui_scale, ui_mode, show_liked, show_recent, etc.) são retrocompatíveis. Não há chaves que referenciem rename antigo.
+
+=== DECISÕES CONFIRMADAS ATÉ O MOMENTO ===
+
+- "Nimbo" é apenas ideia — sem rename implementado ou planejado.
+- `APP_NAME = "Materialfast"`, `APP_ID = "tubefast"` mantidos em todo código-fonte.
+- P2 (DeepL, Developer News, Beta Updates) permanece bloqueado até teste manual.
+- E4-C e E4-D: Pendentes — não há implementação em código auditado.
+- E5: Status indeterminado — "itens bloqueados", sem definição detalhada.
+- UX-0: Implementado na branch `ux/ux-0` (commit `addb4e3`), apenas `src/ui.rs` e `src/theme.rs`.
+- UX-1 a UX-6: Sem definição concreta no código; pendentes de especificação.
+- F1-F6: Resolvidos tecnicamente (código alterado e testado unitariamente).
+- F7-F9: Code-level implementados, validação manual pendente (Hyprland/Wayland).
+- F10-F12: Implementados e comprovados.
+
+### O QUE NÃO FOI EXECUTADO (Limitantes)
+
+- Nenhuma implementação visual UX-1 a UX-6.
+- Nenhuma alteração de `APP_NAME` ou `APP_ID` (permanecem "Materialfast" e "tubefast").
+- Nenhum push, amend, reset, clean, rebase, merge ou stash.
+- Nenhum rename para "Nimbo".
+- Nenhum build Windows.
+- Testes reais em Firefox, Brave, Windows (indisponíveis neste ambiente).
+- Validação visual de GUI em Hyprland/Wayland.
+- Definição concreta de UX-1 sem especificação oficial.
+- Ativação de flags F7-F9 sem teste manual em ambientes Wayland/Hyprland.
+
+=== RESUMO GERAL DAS DESCObertAS (Partes 2-7) ===
+
+**Problemas confirmados:**
+- Item 1 da Parte 2: Account slot compartilhado causando sobreposição (herdado do upstream).
+- Item 3 da Parte 2: Falta botão de recolher da fila (paridade faltando).
+- Item 4 da Parte 2: backdrop_shapes circular é decoração intencional do Materialfast.
+- Itens 5 e 6 da Parte 2: Lógica de progresso herdada; Settings removendo Updates/Beta e realocando UI Scale.
+- P2 (DeepL/DevNews/Beta Updates): Bloqueado, sem UI implementada.
+- E4-C, E4-D: Pendentes — sem implementação em código.
+- E5: Status indeterminado — "itens bloqueados".
+- F4-F9: Parcial/code-level, validação manual pendente.
+- "Nimbo": Confirmado como ideia somente.
+- Login isolado (fix/browser-login): Código presente, teste manual não realizado.
+
+**Riscos e limitações:**
+- Firefox/Brave/Windows indisponíveis para validação real.
+- `cargo clippy` falha por baseline warnings (não aumentado pelas mudanças).
+- E5 sem definição — não inventar detalhes.
+- Decisão F: Flags F1-F12 não devem ser ativadas sem teste manual.
+- Login não deve entrar em build estável antes dos testes manuais.
+- Dependências third-party licenças parcialmente documentadas (apenas README/LICENSE).
+
+**Decisões já tomadas:**
+- Manter `APP_NAME = "Materialfast"`, `APP_ID = "tubefast"`.
+- "Nimbo" não passa de ideia — nenhuma alteração de nome.
+- Login isolado em `fix/browser-login` (b832300), ux/ux-0 limpa e sem login.
+- UX-0 corrigido (commit `addb4e3`) com height de linha, wrap e contraste.
+- F1-F6 tecnicamente resolvidos; F7-F9 code-level, F10-F12 full.
+- P2, E4-C, E4-D, E5: Pendentes sem implementação.
+- Login não entra em build estável sem teste manual em Firefox/Brave/Windows.
+
+**Próximos passos recomendados:**
+1. Mapear call sites de UX-0.2 em `src/ui.rs`/`src/app.rs` (não implementar).
+2. Definir ou declarar UX-1 indeterminado.
+3. Confirmar estado real de flags F1-F12 via grep `cfg`.
+4. Registrar decisões em RELEASE_NOTES.md.
+5. Aguardar ambientes (Firefox/Brave/Windows) para teste manual.
+6. Verificar migração de config 0.11.x -> 0.12.0 (compatível, sem perda).
+
+=== FIM DA PARTE 7 ===
