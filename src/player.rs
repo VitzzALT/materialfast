@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError, TrySendError};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{Decoder, DecoderOptions};
@@ -36,6 +36,45 @@ const LOAD_RETRIES: u32 = 3;
 const STALL_AFTER: Duration = Duration::from_millis(700);
 const RECOVERED_AFTER_MS: u64 = 5000;
 const NO_OUTPUT: &str = "No audio output device was found";
+
+static STREAM_TRACE: OnceLock<bool> = OnceLock::new();
+
+fn stream_trace() -> bool {
+    *STREAM_TRACE.get_or_init(|| std::env::var_os("NIMBO_STREAM_TRACE").is_some_and(|value| value != "0"))
+}
+
+fn content_range_bounds(header: &str) -> Option<(u64, u64)> {
+    let range = header.trim().strip_prefix("bytes ")?.split('/').next()?;
+    let (start, end) = range.split_once('-')?;
+    Some((start.trim().parse().ok()?, end.trim().parse().ok()?))
+}
+
+fn range_response_ok(status: u16, content_length: Option<&str>, content_range: Option<&str>, from: u64, to: u64) -> bool {
+    let requested = to + 1 - from;
+    let length = match content_length {
+        Some(value) => match value.trim().parse::<u64>() {
+            Ok(parsed) => Some(parsed),
+            Err(_) => return false,
+        },
+        None => None,
+    };
+    let bounds = match content_range {
+        Some(value) => match content_range_bounds(value) {
+            Some(bounds) => Some(bounds),
+            None => return false,
+        },
+        None => None,
+    };
+    match status {
+        200 if from == 0 => true,
+        200 => match bounds {
+            Some((start, end)) => start == from && end == to && length.is_none_or(|n| n == requested),
+            None => length == Some(requested),
+        },
+        206 => bounds == Some((from, to)) && length.is_none_or(|n| n == requested),
+        _ => false,
+    }
+}
 
 fn retry_delay(retry: u32) -> Option<Duration> {
     (1..=LOAD_RETRIES).contains(&retry).then(|| Duration::from_secs(1 << (retry - 1)))
@@ -247,23 +286,65 @@ impl Fetch {
     }
 
     fn download(&self, agent: &ureq::Agent, url: &str, user_agent: &str) -> bool {
+        if stream_trace() {
+            eprintln!("[nimbo-stream] start len={}", self.len);
+        }
         let mut stalls = 0;
         let mut block = [0u8; 16 * 1024];
         while let Some(from) = self.next_range() {
             let mut at = from;
             let to = (from + RANGE_BYTES).min(self.len) - 1;
-            let request = agent.get(&format!("{url}&range={from}-{to}")).set("User-Agent", user_agent);
-            if let Ok(response) = request.call() {
-                let mut body = response.into_reader();
-                while let Ok(read) = body.read(&mut block) {
-                    if read == 0 || !self.current() {
-                        break;
+            let request = agent
+                .get(&format!("{url}&rn={}&alr=yes", from / RANGE_BYTES))
+                .set("User-Agent", user_agent)
+                .set("Range", &format!("bytes={from}-{to}"));
+            match request.call() {
+                Ok(response) => {
+                    let accepted = range_response_ok(
+                        response.status(),
+                        response.header("Content-Length"),
+                        response.header("Content-Range"),
+                        from,
+                        to,
+                    );
+                    if stream_trace() {
+                        let header = |name: &str| response.header(name).unwrap_or("-");
+                        eprintln!(
+                            "[nimbo-stream] range {from}-{to} status={} content-length={} content-range={} accepted={accepted}",
+                            response.status(),
+                            header("Content-Length"),
+                            header("Content-Range")
+                        );
                     }
-                    self.window.lock().unwrap().bytes.extend(&block[..read]);
-                    at += read as u64;
-                    self.changed.notify_all();
-                    if self.current() {
-                        self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                    if accepted {
+                        let mut body = response.into_reader();
+                        while let Ok(read) = body.read(&mut block) {
+                            if read == 0 || !self.current() {
+                                break;
+                            }
+                            let count = (read as u64).min(to + 1 - at) as usize;
+                            if count == 0 {
+                                break;
+                            }
+                            self.window.lock().unwrap().bytes.extend(&block[..count]);
+                            at += count as u64;
+                            self.changed.notify_all();
+                            if self.current() {
+                                self.shared.buffered.store((at * 1000 / self.len) as u32, Relaxed);
+                            }
+                        }
+                    }
+                    if stream_trace() {
+                        eprintln!("[nimbo-stream] range {from}-{to} received={} at={at}", at - from);
+                    }
+                }
+                Err(error) => {
+                    if stream_trace() {
+                        let detail = match &error {
+                            ureq::Error::Status(code, _) => format!("status={code}"),
+                            _ => "transport error".to_owned(),
+                        };
+                        eprintln!("[nimbo-stream] range {from}-{to} request failed: {detail}");
                     }
                 }
             }
@@ -272,6 +353,9 @@ impl Fetch {
                 continue;
             }
             stalls += 1;
+            if stream_trace() {
+                eprintln!("[nimbo-stream] range {from}-{to} stall {stalls}/{MAX_STALLS}");
+            }
             if stalls >= MAX_STALLS {
                 return false;
             }
@@ -285,6 +369,7 @@ struct Reader {
     fetch: Arc<Fetch>,
     at: u64,
     seekable: Arc<AtomicBool>,
+    eof_logged: bool,
 }
 
 impl Drop for Reader {
@@ -316,9 +401,17 @@ impl Read for Reader {
                 return Err(io::Error::other("cancelled"));
             }
             if self.at >= self.fetch.len {
+                if stream_trace() && !self.eof_logged {
+                    self.eof_logged = true;
+                    eprintln!("[nimbo-stream] reader eof at={} len={}", self.at, self.fetch.len);
+                }
                 return Ok(0);
             }
             if self.fetch.failed.load(Relaxed) {
+                if stream_trace() && !self.eof_logged {
+                    self.eof_logged = true;
+                    eprintln!("[nimbo-stream] reader failed at={} len={}", self.at, self.fetch.len);
+                }
                 return Err(io::Error::other("The connection was lost while streaming"));
             }
             self.fetch.changed.notify_all();
@@ -392,6 +485,7 @@ impl Track {
             fetch,
             at: 0,
             seekable: seekable.clone(),
+            eof_logged: false,
         };
         let source = MediaSourceStream::new(Box::new(reader), Default::default());
         let mut hint = Hint::new();
@@ -1172,6 +1266,37 @@ mod tests {
         assert_eq!(retry_delay(1), Some(Duration::from_secs(1)));
         assert_eq!(retry_delay(LOAD_RETRIES), Some(Duration::from_secs(4)));
         assert_eq!(retry_delay(LOAD_RETRIES + 1), None);
+    }
+
+    #[test]
+    fn range_responses_are_accepted_only_when_they_match_the_request() {
+        assert!(range_response_ok(200, Some("1048576"), None, 0, 1048575));
+        assert!(range_response_ok(
+            206,
+            Some("1048576"),
+            Some("bytes 1048576-2097151/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(range_response_ok(206, None, Some("bytes 1048576-2097151/*"), 1048576, 2097151));
+        assert!(!range_response_ok(403, Some("1048576"), None, 1048576, 2097151));
+        assert!(!range_response_ok(
+            206,
+            Some("1048576"),
+            Some("bytes 0-1048575/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(!range_response_ok(
+            206,
+            Some("999"),
+            Some("bytes 1048576-2097151/3464262"),
+            1048576,
+            2097151
+        ));
+        assert!(!range_response_ok(206, None, None, 1048576, 2097151));
+        assert!(!range_response_ok(200, Some("3464262"), None, 1048576, 2097151));
+        assert!(!range_response_ok(200, Some("not-a-number"), None, 0, 1048575));
     }
 
     #[test]
