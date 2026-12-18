@@ -42,8 +42,8 @@ const BROWSERS: [(Family, &str, &str, &str); 16] = [
         "LocalAppData",
         r"BraveSoftware\Brave-Browser\Application\brave.exe",
     ),
-    (Family::Chromium, "Helium", "ProgramFiles", r"Helium\helium.exe"),
-    (Family::Chromium, "Helium", "LocalAppData", r"Programs\Helium\helium.exe"),
+    (Family::Chromium, "Helium", "ProgramFiles", r"imput\Helium\Application\chrome.exe"),
+    (Family::Chromium, "Helium", "LocalAppData", r"imput\Helium\Application\chrome.exe"),
     (Family::Chromium, "Opera GX", "LocalAppData", r"Programs\Opera GX\opera.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles", r"Mozilla Firefox\firefox.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles(x86)", r"Mozilla Firefox\firefox.exe"),
@@ -941,6 +941,13 @@ mod tests {
         ] } });
         assert_eq!(youtube_cookie(&reply).as_deref(), Some("SAPISID=abc; LOGIN_INFO=xyz"));
         assert_eq!(youtube_cookie(&json!({ "result": { "cookies": [] } })), None);
+    }
+
+    #[test]
+    fn helium_uses_chromiums_install_layout() {
+        let helium: Vec<_> = BROWSERS.iter().filter(|(_, name, _, _)| *name == "Helium").collect();
+        assert_eq!(helium.len(), 2);
+        assert!(helium.iter().all(|(_, _, _, path)| *path == r"imput\Helium\Application\chrome.exe"));
     }
 
     #[test]
