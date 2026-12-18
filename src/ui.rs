@@ -601,7 +601,7 @@ fn mapped(path: &std::path::Path) -> Option<&'static [u8]> {
 }
 
 /// Fonts each system ships for the scripts the fonts above lack, in fallback order. Every Noto font follows them, the sans ones first.
-const FALLBACK_FONTS: [&str; 43] = [
+const FALLBACK_FONTS: [&str; 44] = [
     // Linux
     "NotoSansCJK-Regular.ttc",
     "NotoSansCJK-VF.ttc",
@@ -647,6 +647,7 @@ const FALLBACK_FONTS: [&str; 43] = [
     "ntailu.ttf",
     "phagspa.ttf",
     "seguihis.ttf",
+    "seguiemj.ttf",
     "simsunb.ttf",
 ];
 
@@ -738,6 +739,7 @@ pub fn install(ctx: &egui::Context) {
             ("indic", "Nirmala.ttc"),
             ("indic-legacy", "Nirmala.ttf"),
             ("symbols", "seguisym.ttf"),
+            ("emoji", "seguiemj.ttf"),
         ]
     };
     for &(name, file) in system {
@@ -761,6 +763,7 @@ pub fn install(ctx: &egui::Context) {
             "indic",
             "indic-legacy",
             "symbols",
+            "emoji",
             "Ubuntu-Light",
         ];
         own.into_iter()
