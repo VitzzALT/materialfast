@@ -2097,6 +2097,20 @@ impl eframe::App for App {
         if std::mem::take(&mut self.fresh_window) {
             tray::present_new_window(ctx);
         }
+        if crate::instance::take_show_request() {
+            #[cfg(windows)]
+            if let Some(tray) = &self.tray {
+                tray.show();
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            #[cfg(not(windows))]
+            if let Some(tray) = &self.tray {
+                tray.show(ctx);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
         if ctx.input(|input| input.viewport().close_requested()) {
             match tray::on_close_request(self.tray.is_some()) {
                 Closing::Quit => {}

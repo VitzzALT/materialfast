@@ -6,6 +6,7 @@ mod auth;
 mod discord;
 mod expressive;
 mod hotkeys;
+mod instance;
 mod library;
 mod media;
 mod migrate;
@@ -104,6 +105,13 @@ fn main() -> eframe::Result {
     let updated = take_updated(&mut arguments);
     if updated {
         std::thread::sleep(PREVIOUS_VERSION_EXIT);
+    }
+    let mut _instance_guard = None;
+    if arguments.first().map(String::as_str) != Some("--selftest") {
+        match instance::acquire(app_id(), updated) {
+            instance::Acquire::Secondary => return Ok(()),
+            instance::Acquire::Primary(guard) => _instance_guard = Some(guard),
+        }
     }
     update::clear_leftovers();
     let mut arguments = arguments.into_iter();
