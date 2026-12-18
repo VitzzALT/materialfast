@@ -2081,7 +2081,7 @@ impl eframe::App for App {
             self.native_pixels = native;
         }
         if let Some(monitor) = monitor {
-            let pixels = native.unwrap_or(1.0);
+            let pixels = ctx.pixels_per_point();
             self.monitor_fit = Some(crate::scale::largest_fit((monitor.x * pixels, monitor.y * pixels)));
         }
         let desired_zoom = self
