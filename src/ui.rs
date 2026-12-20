@@ -5244,7 +5244,8 @@ fn library_row(ui: &mut Ui, app: &App, item: &Item, id: Id, out: &mut Vec<Action
     );
     let pinned = app.saved.sidebar.is_in_sidebar(&item.browse_id);
     let pin_slot = Rect::from_center_size(pos2(rect.right() - 22.0, rect.center().y), Vec2::splat(30.0));
-    if hover > 0.05 || pinned {
+    let over_pin = ui.ctx().pointer_interact_pos().is_some_and(|pos| pin_slot.contains(pos));
+    if hover > 0.05 || pinned || over_pin {
         let (sym, tone, hint) = if pinned {
             (icon::PUSH_PIN, theme::primary(), "Remove from sidebar")
         } else {
