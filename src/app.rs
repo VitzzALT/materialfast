@@ -260,6 +260,7 @@ pub struct Saved {
     pub overlay_controls: bool,
     pub overlay_next_up: bool,
     pub notes_seen: String,
+    pub sidebar_hint_seen: bool,
     pub browser: String,
     pub beta_updates: bool,
     pub beta_stay: bool,
@@ -391,6 +392,7 @@ impl Default for Saved {
             overlay_controls: true,
             overlay_next_up: true,
             notes_seen: String::new(),
+            sidebar_hint_seen: false,
             browser: String::new(),
             beta_updates: false,
             beta_stay: false,
@@ -1360,12 +1362,22 @@ impl App {
                     }
                 }
                 Event::SignedIn(Ok((account, cookie))) if self.sign_in.is_some() => {
-                    if let Err(message) = auth::store(&cookie) {
-                        self.notify(message);
+                    let stored = auth::store(&cookie);
+                    if let Err(message) = &stored {
+                        self.notify(message.clone());
                     }
                     self.saved.account = Some(account);
                     self.sign_in = None;
                     self.refresh();
+                    #[cfg(windows)]
+                    if stored.is_ok() && !self.saved.sidebar_hint_seen {
+                        self.saved.sidebar_hint_seen = true;
+                        self.offer(
+                            "All set! To keep songs handy in the sidebar, open Library, find a song, and click the pin icon to pin it. Repeat for others, and unpin anytime.",
+                            None,
+                            UPDATE_NOTICE_TIME,
+                        );
+                    }
                 }
                 Event::AccountRestored(asked_with, restored) => {
                     self.restoring_account = false;
@@ -2576,6 +2588,12 @@ mod tests {
         assert_eq!(effective_zoom_factor(Some(1.25)), 1.25);
         assert_eq!(effective_zoom_factor(Some(1.5)), 1.5);
         assert_eq!(effective_zoom_factor(Some(2.0)), 2.0);
+    }
+
+    #[test]
+    fn saves_without_the_sidebar_hint_flag_still_load() {
+        let saved: Saved = serde_json::from_str("{}").unwrap();
+        assert!(!saved.sidebar_hint_seen);
     }
 
     #[test]
