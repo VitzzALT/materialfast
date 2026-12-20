@@ -622,9 +622,8 @@ impl SidebarLayout {
         } else {
             if self.mode == SidebarMode::All {
                 self.hidden.retain(|id| id != &item.browse_id);
-            } else {
-                self.pin_item(item);
             }
+            self.pin_item(item);
             true
         }
     }
@@ -1642,6 +1641,7 @@ mod tests {
         layout.materialize_all(&catalog);
         assert!(!layout.is_in_sidebar("VL2"));
         assert!(layout.toggle_sidebar_item(&items[1]));
+        assert!(layout.is_in_sidebar("VL2"));
         assert!(ids(&layout).contains(&"VL2".to_owned()));
         layout.toggle_sidebar_item(&items[1]);
         layout.reset_sidebar();
