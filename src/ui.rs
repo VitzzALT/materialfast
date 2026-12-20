@@ -3651,13 +3651,16 @@ fn content(app: &mut App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
         bottom: 56,
     };
     let scrolled = if route == Route::Library {
-        egui::ScrollArea::vertical().id_salt(&route).auto_shrink(false).show(ui, |ui| {
-            Frame::new().inner_margin(margin).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.set_opacity(shown);
-                library_page(app, ui, out);
-            });
-        })
+        egui::ScrollArea::vertical()
+            .id_salt((&route, app.library_tab))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                Frame::new().inner_margin(margin).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_opacity(shown);
+                    library_page(app, ui, out);
+                });
+            })
     } else {
         let mut cx = Cx {
             art: &app.art,
