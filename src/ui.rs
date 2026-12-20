@@ -1990,7 +1990,8 @@ fn point_at(response: &Response) {
 
 fn centered_text_origin(center: Pos2, size: Vec2, scale: f32) -> Pos2 {
     let half = ((size.y / 2.0) * scale).round() / scale;
-    pos2(center.x - size.x / 2.0, (center.y - half) * scale).round() / scale
+    let y = ((center.y - half) * scale).round() / scale;
+    pos2(center.x - size.x / 2.0, y)
 }
 
 fn centered_galley(ui: &Ui, rect: Rect, galley: Arc<Galley>, color: Color32) {
@@ -10485,6 +10486,15 @@ mod tests {
             assert!(without_desc >= title_h + pad, "scale {scale}: {without_desc} < {}", title_h + pad);
             // minimum floor
             assert!(without_desc >= SETTING_ROW_MIN * scale);
+        }
+    }
+
+    #[test]
+    fn centered_text_origin_keeps_x_at_any_scale() {
+        for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0] {
+            let origin = centered_text_origin(pos2(240.0, 100.0), vec2(40.0, 20.0), scale);
+            assert_eq!(origin.x, 220.0, "scale {scale}");
+            assert!((origin.y - 90.0).abs() <= 1.0 / scale, "scale {scale}: {}", origin.y);
         }
     }
 }
