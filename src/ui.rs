@@ -1640,12 +1640,46 @@ fn style_overlay_window(_: &egui::Context, _: f32) {}
 #[cfg(not(windows))]
 fn forget_overlay_window() {}
 
+/// Monitor-space position of the pointer, in the same ui-point unit as
+/// `viewport().outer_rect` and `ViewportCommand::OuterPosition`.
+///
+/// egui-winit converts both of those with `pixels_per_point =
+/// zoom_factor * native_pixels_per_point` (see `outer_rect_in_points` and the
+/// `OuterPosition` handler), so physical pixels -- from `GetCursorPos` or
+/// from the egui-supplied pointer position plus the inner rect -- must be
+/// divided by exactly that factor to land in the same unit. Dividing by only
+/// the native DPI (or only the zoom) would drift the overlay whenever the
+/// UI scale differs from 100%.
+#[cfg(windows)]
+fn physical_to_monitor_points(physical: Pos2, pixels_per_point: f32) -> Pos2 {
+    physical / pixels_per_point
+}
+
 #[cfg(windows)]
 fn cursor_in_points(ctx: &egui::Context) -> Option<Pos2> {
+    // Preferred: let egui convert. `interact_pos`/`hover_pos` are already in
+    // ui points relative to the content rect, and `inner_rect.min` is in
+    // monitor points in the same unit as `outer_rect`, so offsetting needs no
+    // DPI or zoom factor at all. This also avoids depending on Windows DPI
+    // virtualization for a process whose monitor scale may differ.
+    let from_egui = ctx.input(|input| {
+        let viewport = input.viewport();
+        let pointer = input.pointer.interact_pos().or_else(|| input.pointer.hover_pos());
+        pointer
+            .zip(viewport.inner_rect)
+            .map(|(pointer, inner)| inner.min + pointer.to_vec2())
+    });
+    if let Some(monitor) = from_egui {
+        return Some(monitor);
+    }
+    // Fallback only (egui has no pointer position yet): `GetCursorPos`
+    // returns physical pixels, so divide by the same combined factor egui
+    // uses for `outer_rect`/`OuterPosition` -- never by DPI or zoom alone.
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
     let mut cursor = POINT { x: 0, y: 0 };
-    (unsafe { GetCursorPos(&mut cursor) } != 0).then(|| pos2(cursor.x as f32, cursor.y as f32) / ctx.pixels_per_point())
+    (unsafe { GetCursorPos(&mut cursor) != 0 })
+        .then(|| physical_to_monitor_points(pos2(cursor.x as f32, cursor.y as f32), ctx.pixels_per_point()))
 }
 
 #[cfg(not(windows))]
@@ -10499,6 +10533,37 @@ mod tests {
             let origin = centered_text_origin(pos2(240.0, 100.0), vec2(40.0, 20.0), scale);
             assert_eq!(origin.x, 220.0, "scale {scale}");
             assert!((origin.y - 90.0).abs() <= 1.0 / scale, "scale {scale}: {}", origin.y);
+        }
+    }
+
+    /// The overlay drag works in monitor points, the unit egui-winit uses for
+    /// `outer_rect` and `OuterPosition`: physical pixels divided by
+    /// `zoom * native`. At DPI 100%/125%/150% and UI zooms != 100%, dividing
+    /// by only one of the two factors would land the window somewhere else.
+    #[cfg(windows)]
+    #[test]
+    fn overlay_cursor_conversion_matches_egui_winit() {
+        // Monitor-space target: 400x300 ui points, as reported by egui.
+        let monitor = pos2(400.0, 300.0);
+        for (dpi, zoom) in [
+            (1.0, 1.0),
+            (1.25, 1.0),
+            (1.5, 1.0),
+            (1.0, 1.25),
+            (1.0, 0.5),
+            (1.25, 0.8),
+            (1.5, 1.6),
+            (1.5, 2.0),
+        ] {
+            let combined = dpi * zoom;
+            let physical = monitor * combined;
+            let converted = physical_to_monitor_points(physical, combined);
+            assert_eq!(converted, monitor, "dpi {dpi} zoom {zoom}");
+            // Dividing by only one factor (the old class of bug) must differ.
+            if dpi != 1.0 && zoom != 1.0 {
+                assert_ne!(physical_to_monitor_points(physical, dpi), monitor);
+                assert_ne!(physical_to_monitor_points(physical, zoom), monitor);
+            }
         }
     }
 }
