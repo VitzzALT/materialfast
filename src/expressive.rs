@@ -149,7 +149,7 @@ fn geometry(glyph: Glyph) -> Geometry {
         Glyph::Cookie6 => Geometry::Radial(6, 0.15, 0.55, 0.0),
         Glyph::Cookie7 => Geometry::Radial(7, 0.14, 0.55, 0.0),
         Glyph::Cookie9 => Geometry::Radial(9, 0.12, 0.55, 0.0),
-        Glyph::Cookie12 => Geometry::Radial(12, 0.1, 0.55, 0.0),
+        Glyph::Cookie12 => Geometry::Radial(12, 0.1, 0.16, 0.0),
         Glyph::Puffy => Geometry::Radial(9, 0.11, 0.5, 0.0),
         Glyph::Ghostish => Geometry::Radial(5, 0.24, 0.7, TAU / 4.0),
         Glyph::ClamShell => Geometry::Radial(6, 0.34, 0.8, TAU / 4.0),
