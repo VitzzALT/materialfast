@@ -1,10 +1,10 @@
-# Contributing to Tubefast
+# Contributing to Nimbo
 
 Thanks for wanting to help. Bug reports, fixes and features are all welcome.
 
 ## Before you start
 
-- For a bug, open an issue with the steps, what you expected and what happened. The output of `tubefast --selftest` helps a lot when playback is involved.
+- For a bug, open an issue with the steps, what you expected and what happened. The output of `nimbo --selftest` helps a lot when playback is involved.
 - For a feature or a visual change, open an issue first so we can agree on the shape before you spend time on it.
 
 ## Working on the code
@@ -62,6 +62,6 @@ cargo test
 
 ## When YouTube breaks something
 
-Playback or browsing can stop working when YouTube changes its internal API. Run `tubefast --selftest` to see which step fails. The fix is usually an updated client name, version or user agent in [`clients.json`](clients.json). The [yt-dlp](https://github.com/yt-dlp/yt-dlp) project tracks the working values in `yt_dlp/extractor/youtube/_base.py`.
+Playback or browsing can stop working when YouTube changes its internal API. Run `nimbo --selftest` to see which step fails. The fix is usually an updated client name, version or user agent in [`clients.json`](clients.json). The [yt-dlp](https://github.com/yt-dlp/yt-dlp) project tracks the working values in `yt_dlp/extractor/youtube/_base.py`.
 
 `clients.json` is built into every release and is also read from the `master` branch by installed copies, at start and again when playback fails. A fix merged there reaches everyone within minutes, without a new release. Check a change with `cargo run -- --selftest` before you open the pull request, because a wrong value breaks playback for every installed copy.

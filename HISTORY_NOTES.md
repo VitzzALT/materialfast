@@ -1,0 +1,44 @@
+# Tubefast (original project)
+
+- Signing in with Firefox now gets past Google's "This browser or app may not be secure" message: the app first explains the steps, then you sign in, close the whole browser window and the app reads the session.
+- Every browser in the sign-in picker now shows its own icon.
+- Settings rows now dim their icon, title and control when a setting is off or unavailable, and keep the explanation for an unavailable setting fully readable.
+- The floating player cover option now sits with the other overlay settings.
+- Settings icons now take their color from the app's accent, including the song's colors, while staying readable on every background.
+- Settings rows now use one consistent text style and wrap their descriptions, including at 75% zoom.
+- Settings cards now fit their contents at every text size, with hotkey and overlay descriptions that no longer overlap or get cut off.
+- The home screen now leads with the song you are playing, followed by recently played songs, a downloads space, favourite songs and your pinned playlists.
+- The sidebar now separates pinned playlists from the rest of your library, and playlists show their artwork as they move into place.
+- Lyrics can now stay open in a side panel while you browse the rest of the app on a wide window.
+- The home highlight keeps its title, artist and controls clear of the cover, and lyrics are easier to read with a clearly marked current line.
+- The full screen player now gives the cover more room, glows softly with the colours of the song, and shows the current lyric line beside it.
+- Buttons, tabs and sidebar items now spring into place with softer, more consistent hover and press feedback that follows your system's reduced motion setting.
+- The full screen player now settles more smoothly when opening or changing songs, and uses less motion when reduced motion is on.
+- The app is now called Materialfast everywhere its name appears.
+- The full screen player now shows a spectrum that reacts to the music, fades in and out, can sit above or below the queue, and calms down with reduced motion.
+- The full screen player now shows a vinyl record that spins with the song, slows down when you pause, returns upright when rotation is off, and stays still with reduced motion.
+- Dynamic colors, the spectrum, the vinyl record, its rotation, album artwork and the floating player cover can each be turned on or off in Settings.
+- The floating player cover setting now explains that it controls the cover thumbnail in the floating player.
+- On Windows, the app now follows the Windows accent color with a dark Material You palette, including colors chosen automatically from your wallpaper.
+- The Visualizer position setting is now fully visible in Settings.
+- On Linux, global shortcuts and the overlay follow the window system actually in use, audio recovers more gently after device changes, and the visualizer stops refreshing while the window is minimized.
+- A Stop button now clears the current song while keeping your queue ready to play again.
+- Play, Settings and sidebar controls follow the song's colors for as long as it is loaded, and return to your wallpaper colors only after Stop.
+- Queue and Lyrics indicators now match the view on screen, in full screen and in the side panel.
+- Switching between the player, the full screen player, the queue and the lyrics now ripples briefly with the song's colors
+- The ripple now flows gently while a song plays and settles smoothly when you pause it
+- Clicking Queue while lyrics are open now switches to the queue tab
+- Sidebar highlights are no longer stretched
+- On Linux, the window no longer keeps the CPU busy when it is covered by another window
+- On Linux Wayland, the window no longer stops responding when it loses focus or is covered by another window
+- The player, queue and lyrics now share the current song's colors and cover shape, with a filter for finding songs in the queue
+- Liked songs and recently played now have search, shuffle and sorting, with recent tracks grouped by day and time
+- The home background now drifts gently with soft animated shapes that respect your system's reduced motion setting
+- Show all now opens a full page with the complete list instead of expanding the home shelf
+- A more expressive Material You look with rounded, playful shapes, animated buttons and a cover shape you can change in Settings
+- Sign in with Brave Origin or Helium on Linux as well
+- The media overlay now also works on Linux Wayland desktops that support layer shell, such as KDE Plasma, Sway and Hyprland. It does not work on GNOME, and Settings says so
+- On Linux Wayland, closing the window to the tray now really hides it (it leaves the taskbar and Alt+Tab while the music plays on), Quit in the tray menu works even when the window is minimized, and a desktop with no tray makes the close button quit as usual
+- Turning shuffle off puts the queue back in its normal order
+- Album names on an artist page open the album, and the artist name on an album page opens the artist
+- The queue panel now shows the whole queue, including songs that already played, and you can click any song to jump to it

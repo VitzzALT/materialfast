@@ -428,7 +428,7 @@ mod native {
         set_cloak(window, false);
     }
 
-    fn apply(handler: &Handler, choice: Choice) {
+    pub(super) fn apply(handler: &Handler, choice: Choice) {
         let window = handler.window as HWND;
         unsafe {
             match choice {
@@ -458,7 +458,7 @@ mod native {
             if menu.is_null() {
                 return None;
             }
-            AppendMenuW(menu, MF_STRING, SHOW_ID, wide("Show Tubefast").as_ptr());
+            AppendMenuW(menu, MF_STRING, SHOW_ID, wide("Show Nimbo").as_ptr());
             AppendMenuW(menu, MF_STRING, QUIT_ID, wide("Quit").as_ptr());
             let mut cursor = POINT { x: 0, y: 0 };
             GetCursorPos(&mut cursor);
@@ -596,6 +596,14 @@ impl Tray {
     pub fn hide(&self) {
         native::hide(self.window as _);
     }
+
+    pub fn show(&self) {
+        let handler = native::Handler {
+            window: self.window,
+            wake: Box::new(|| {}),
+        };
+        native::apply(&handler, native::Choice::Show);
+    }
 }
 
 #[cfg(windows)]
@@ -673,13 +681,17 @@ fn on_wayland() -> bool {
 
 #[cfg(not(windows))]
 impl Tray {
+    pub fn show(&self, ctx: &eframe::egui::Context) {
+        reveal(ctx);
+    }
+
     pub fn start(_: isize, _: eframe::egui::Context) -> Option<Self> {
         use tray_icon::menu::{Menu, MenuEvent, MenuItem};
         use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
         let menu = Menu::new();
         menu.append_items(&[
-            &MenuItem::with_id(SHOW_ID, "Show Tubefast", true, None),
+            &MenuItem::with_id(SHOW_ID, "Show Nimbo", true, None),
             &MenuItem::with_id(QUIT_ID, "Quit", true, None),
         ])
         .ok()?;

@@ -4,8 +4,13 @@ mod app;
 mod art;
 mod auth;
 mod discord;
+mod expressive;
 mod hotkeys;
+mod instance;
+mod library;
 mod media;
+mod migrate;
+mod motion;
 mod opus;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod overlay_wayland;
@@ -14,6 +19,11 @@ mod parked;
 mod playback;
 mod player;
 mod romanize;
+mod scale;
+mod session;
+mod spectrum;
+mod theme;
+mod translate;
 mod tray;
 mod ui;
 mod update;
@@ -25,9 +35,9 @@ use std::io::Write;
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const APP_NAME: &str = "Tubefast";
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const APP_ID: &str = "tubefast";
+pub const APP_NAME: &str = "Nimbo";
+pub const VERSION: &str = env!("NIMBO_VERSION");
+const APP_ID: &str = "nimbo";
 const CRASH_LOG: &str = "crash.log";
 const CRASH_LOG_BYTES: u64 = 64 * 1024;
 const PROFILE_FLAG: &str = "--profile";
@@ -88,12 +98,20 @@ fn log_crashes() {
 }
 
 fn main() -> eframe::Result {
+    theme::init();
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     take_profile(&mut arguments);
     log_crashes();
     let updated = take_updated(&mut arguments);
     if updated {
         std::thread::sleep(PREVIOUS_VERSION_EXIT);
+    }
+    let mut _instance_guard = None;
+    if arguments.first().map(String::as_str) != Some("--selftest") {
+        match instance::acquire(app_id(), updated) {
+            instance::Acquire::Secondary => return Ok(()),
+            instance::Acquire::Primary(guard) => _instance_guard = Some(guard),
+        }
     }
     update::clear_leftovers();
     let mut arguments = arguments.into_iter();
@@ -114,6 +132,45 @@ fn main() -> eframe::Result {
         (Some(query), None) if !query.starts_with("--") => (Some(query), false),
         _ => (None, false),
     };
+    if let Some((old_dir, new_dir)) = migrate::profile_dirs() {
+        match migrate::migrate(&old_dir, &new_dir) {
+            Ok(report) => {
+                match report.outcome {
+                    migrate::Outcome::Migrated => {
+                        eprintln!("prepared {} from {}", new_dir.display(), old_dir.display());
+                    }
+                    migrate::Outcome::AlreadyThere => {
+                        eprintln!("data migration already present for {}", new_dir.display());
+                    }
+                    migrate::Outcome::NoSource => {
+                        eprintln!("no data to migrate from {}", old_dir.display());
+                    }
+                    migrate::Outcome::Locked => {
+                        eprintln!(
+                            "data migration skipped for {}: another process is migrating this profile",
+                            new_dir.display()
+                        );
+                    }
+                    migrate::Outcome::SuspectDestination => {
+                        eprintln!(
+                            "existing {} is not trusted (missing or invalid migration marker or data); leaving it untouched",
+                            new_dir.display()
+                        );
+                    }
+                }
+                if !report.skipped.is_empty() {
+                    eprintln!("data migration skipped {} item(s):", report.skipped.len());
+                    for path in report.skipped.iter().take(20) {
+                        eprintln!("  skipped {}", path.display());
+                    }
+                    if report.skipped.len() > 20 {
+                        eprintln!("  ... and {} more", report.skipped.len() - 20);
+                    }
+                }
+            }
+            Err(error) => eprintln!("data migration skipped for {}: {error}", old_dir.display()),
+        }
+    }
     run_window(query, autoplay, updated)
 }
 
@@ -126,6 +183,7 @@ fn native_options() -> eframe::NativeOptions {
         .with_icon(ui::app_icon());
     eframe::NativeOptions {
         viewport,
+        vsync: false,
         ..Default::default()
     }
 }

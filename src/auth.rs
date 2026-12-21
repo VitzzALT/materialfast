@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,15 @@ const LOGIN_URL: &str = "https://accounts.google.com/ServiceLogin?service=youtub
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const POLL_EVERY: Duration = Duration::from_millis(1000);
 const SETTLED_POLLS: u32 = 4;
+const COLLECT_TIMEOUT: Duration = Duration::from_secs(60);
+const EMPTY_COLLECT_POLLS: u32 = 10;
 const MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Family {
     Chromium,
     Firefox,
 }
-const BROWSERS: [(Family, &str, &str, &str); 14] = [
+const BROWSERS: [(Family, &str, &str, &str); 16] = [
     (
         Family::Chromium,
         "Edge",
@@ -40,6 +42,8 @@ const BROWSERS: [(Family, &str, &str, &str); 14] = [
         "LocalAppData",
         r"BraveSoftware\Brave-Browser\Application\brave.exe",
     ),
+    (Family::Chromium, "Helium", "ProgramFiles", r"imput\Helium\Application\chrome.exe"),
+    (Family::Chromium, "Helium", "LocalAppData", r"imput\Helium\Application\chrome.exe"),
     (Family::Chromium, "Opera GX", "LocalAppData", r"Programs\Opera GX\opera.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles", r"Mozilla Firefox\firefox.exe"),
     (Family::Firefox, "Firefox", "ProgramFiles(x86)", r"Mozilla Firefox\firefox.exe"),
@@ -91,6 +95,18 @@ pub struct Installed {
     program: PathBuf,
 }
 
+impl Installed {
+    pub fn closes_by_itself(&self) -> bool {
+        self.family == Family::Chromium
+    }
+
+    /// Firefox keeps its window open after the sign-in, so the app only reads
+    /// the session once the user closes the window and the second phase starts.
+    pub fn asks_to_close_window(&self) -> bool {
+        !self.closes_by_itself()
+    }
+}
+
 fn candidates() -> Vec<(Family, &'static str, PathBuf)> {
     if cfg!(windows) {
         BROWSERS
@@ -129,8 +145,24 @@ fn snap_name(program: &Path, head: impl Fn(&Path) -> Option<String>) -> Option<S
     (wrapper.starts_with("#!") && wrapper.contains("snap")).then(|| name.to_owned())
 }
 
+fn signin_leaf(current: &str) -> String {
+    let suffix = current.strip_prefix("nimbo").or_else(|| current.strip_prefix("tubefast"));
+    let valid = match suffix {
+        Some(suffix) => match suffix.strip_prefix('-') {
+            None => suffix.is_empty(),
+            Some(name) => !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        },
+        None => false,
+    };
+    if valid {
+        format!("tubefast-signin-tubefast{}", suffix.unwrap())
+    } else {
+        format!("tubefast-signin-{current}")
+    }
+}
+
 fn profile_leaf() -> String {
-    format!("tubefast-signin-{}", app_id())
+    signin_leaf(app_id())
 }
 
 fn sign_in_profile(program: &Path, home: Option<PathBuf>, default: PathBuf, head: impl Fn(&Path) -> Option<String>) -> PathBuf {
@@ -412,6 +444,24 @@ pub fn load() -> Option<String> {
     read_session(&session_file()?)
 }
 
+fn translation_key_file() -> Option<PathBuf> {
+    Some(eframe::storage_dir(app_id())?.join("deepl.bin"))
+}
+
+pub fn store_translation_key(key: &str) -> Result<(), String> {
+    let file = translation_key_file().ok_or("There is no folder to keep the key in.")?;
+    let _lock = lock_session(&file);
+    if key.trim().is_empty() {
+        let _ = std::fs::remove_file(file);
+        return Ok(());
+    }
+    write_session(&file, key.trim()).map_err(|_| "The key could not be kept on this system.".to_owned())
+}
+
+pub fn load_translation_key() -> Option<String> {
+    read_session(&translation_key_file()?)
+}
+
 pub fn forget() {
     if let Some(file) = session_file() {
         let _lock = lock_session(&file);
@@ -611,23 +661,26 @@ fn youtube_cookie(reply: &Value) -> Option<String> {
     sapisid(&cookie).is_some().then_some(cookie)
 }
 
-fn launch_command(browser: &Installed, profile: &Path, url: &str, visible: bool, port: u16) -> Command {
+fn launch_command(browser: &Installed, profile: &Path, url: &str, visible: bool, port: Option<u16>) -> Command {
     let mut command = Command::new(&browser.program);
     match browser.family {
         Family::Chromium => {
-            command
-                .arg(format!("--user-data-dir={}", profile.display()))
-                .arg(format!("--remote-debugging-port={port}"))
-                .args(["--no-first-run", "--no-default-browser-check"])
-                .args(if visible {
-                    vec!["--window-size=520,760".to_owned(), format!("--app={url}")]
-                } else {
-                    vec!["--headless=new".to_owned(), url.to_owned()]
-                });
+            command.arg(format!("--user-data-dir={}", profile.display()));
+            if let Some(port) = port {
+                command.arg(format!("--remote-debugging-port={port}"));
+            }
+            command.args(["--no-first-run", "--no-default-browser-check"]).args(if visible {
+                vec!["--window-size=520,760".to_owned(), format!("--app={url}")]
+            } else {
+                vec!["--headless=new".to_owned(), url.to_owned()]
+            });
         }
         Family::Firefox => {
+            command.stdout(Stdio::null()).stderr(Stdio::null());
+            if let Some(port) = port {
+                command.arg(format!("--remote-debugging-port={port}"));
+            }
             command
-                .arg(format!("--remote-debugging-port={port}"))
                 .arg("--profile")
                 .arg(profile)
                 .arg("--no-remote")
@@ -645,18 +698,35 @@ fn launch_command(browser: &Installed, profile: &Path, url: &str, visible: bool,
     command
 }
 
-fn launch(profile: &Path, url: &str, visible: bool, browser: &Installed) -> Result<(Child, u16), String> {
-    let port = TcpListener::bind(("127.0.0.1", 0))
+fn free_port() -> Result<u16, String> {
+    TcpListener::bind(("127.0.0.1", 0))
         .and_then(|listener| listener.local_addr())
-        .map_err(|e| e.to_string())?
-        .port();
+        .map(|address| address.port())
+        .map_err(|e| e.to_string())
+}
+
+fn prepare_profile(profile: &Path, family: Family) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(profile);
-    if browser.family == Family::Firefox {
+    if family == Family::Firefox {
         std::fs::create_dir_all(profile).map_err(|e| e.to_string())?;
     }
-    let child = launch_command(browser, profile, url, visible, port)
+    Ok(())
+}
+
+fn spawn(browser: &Installed, profile: &Path, url: &str, visible: bool, port: Option<u16>) -> Result<Child, String> {
+    launch_command(browser, profile, url, visible, port)
         .spawn()
-        .map_err(|_| format!("{} could not be started.", browser.name))?;
+        .map_err(|_| format!("{} could not be started.", browser.name))
+}
+
+fn remove_profile(profile: &Path) {
+    let _ = std::fs::remove_dir_all(profile);
+}
+
+fn launch(profile: &Path, url: &str, visible: bool, browser: &Installed) -> Result<(Child, u16), String> {
+    let port = free_port()?;
+    prepare_profile(profile, browser.family)?;
+    let child = spawn(browser, profile, url, visible, Some(port))?;
     Ok((child, port))
 }
 
@@ -698,6 +768,57 @@ fn watch(browser: &mut Child, port: u16, family: Family, cancel: &AtomicBool) ->
     }
 }
 
+fn await_close(browser: &mut Child, cancel: &AtomicBool, timeout: Duration) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        if cancel.load(Relaxed) {
+            return Err(String::new());
+        }
+        if started.elapsed() > timeout {
+            return Err("Signing in took too long. Try again.".to_owned());
+        }
+        match browser.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => std::thread::sleep(POLL_EVERY),
+            Err(_) => return Err("The browser window could not be watched. Try again.".to_owned()),
+        }
+    }
+}
+
+fn collect_cookies(browser: &mut Child, port: u16, cancel: &AtomicBool) -> Result<String, String> {
+    let started = Instant::now();
+    let mut socket: Option<Socket> = None;
+    let mut empty = 0;
+    loop {
+        if cancel.load(Relaxed) {
+            return Err(String::new());
+        }
+        if started.elapsed() > COLLECT_TIMEOUT {
+            return Err("Reading the sign-in from the browser took too long. Try again.".to_owned());
+        }
+        if matches!(browser.try_wait(), Ok(Some(_))) {
+            return Err("The browser window closed before the sign-in finished. Try again.".to_owned());
+        }
+        std::thread::sleep(POLL_EVERY);
+        let Some(connection) = &mut socket else {
+            socket = Socket::open(port, Family::Firefox);
+            continue;
+        };
+        let Ok(reply) = connection.cookies() else {
+            socket = None;
+            continue;
+        };
+        if let Some(cookie) = youtube_cookie(&reply) {
+            connection.close_browser();
+            return Ok(cookie);
+        }
+        empty += 1;
+        if empty >= EMPTY_COLLECT_POLLS {
+            return Err("No YouTube session was found in the browser window. Sign in, then close the window.".to_owned());
+        }
+    }
+}
+
 fn discard(mut browser: Child, profile: &Path) {
     #[cfg(windows)]
     {
@@ -732,9 +853,50 @@ pub fn browser_sign_in(cancel: &AtomicBool, chosen: &Installed) -> Result<String
         .ok_or("There is no folder for the sign-in window.")?
         .join("signin-profile");
     let profile = sign_in_profile(&chosen.program, std::env::var_os("HOME").map(PathBuf::from), default, read_head);
-    let (mut browser, port) = launch(&profile, LOGIN_URL, true, chosen)?;
-    let cookie = watch(&mut browser, port, chosen.family, cancel);
-    discard(browser, &profile);
+    match chosen.family {
+        Family::Chromium => {
+            let (mut browser, port) = launch(&profile, LOGIN_URL, true, chosen)?;
+            let cookie = watch(&mut browser, port, chosen.family, cancel);
+            discard(browser, &profile);
+            cookie
+        }
+        Family::Firefox => firefox_sign_in(&profile, chosen, cancel),
+    }
+}
+
+fn firefox_sign_in(profile: &Path, browser: &Installed, cancel: &AtomicBool) -> Result<String, String> {
+    prepare_profile(profile, Family::Firefox)?;
+    let mut login = match spawn(browser, profile, LOGIN_URL, true, None) {
+        Ok(child) => child,
+        Err(reason) => {
+            remove_profile(profile);
+            return Err(reason);
+        }
+    };
+    if let Err(reason) = await_close(&mut login, cancel, LOGIN_TIMEOUT) {
+        discard(login, profile);
+        return Err(reason);
+    }
+    if cancel.load(Relaxed) {
+        remove_profile(profile);
+        return Err(String::new());
+    }
+    let port = match free_port() {
+        Ok(port) => port,
+        Err(reason) => {
+            remove_profile(profile);
+            return Err(reason);
+        }
+    };
+    let mut collector = match spawn(browser, profile, "about:blank", false, Some(port)) {
+        Ok(child) => child,
+        Err(reason) => {
+            remove_profile(profile);
+            return Err(reason);
+        }
+    };
+    let cookie = collect_cookies(&mut collector, port, cancel);
+    discard(collector, profile);
     cookie
 }
 
@@ -779,6 +941,13 @@ mod tests {
         ] } });
         assert_eq!(youtube_cookie(&reply).as_deref(), Some("SAPISID=abc; LOGIN_INFO=xyz"));
         assert_eq!(youtube_cookie(&json!({ "result": { "cookies": [] } })), None);
+    }
+
+    #[test]
+    fn helium_uses_chromiums_install_layout() {
+        let helium: Vec<_> = BROWSERS.iter().filter(|(_, name, _, _)| *name == "Helium").collect();
+        assert_eq!(helium.len(), 2);
+        assert!(helium.iter().all(|(_, _, _, path)| *path == r"imput\Helium\Application\chrome.exe"));
     }
 
     #[test]
@@ -841,6 +1010,19 @@ mod tests {
         assert!(!sealed.windows(6).any(|window| window == b"secret"));
         assert_eq!(seal(&sealed, false).unwrap(), b"SAPISID=secret");
         assert!(seal(b"not a sealed blob", false).is_none());
+    }
+
+    #[test]
+    fn only_the_browsers_with_a_second_phase_ask_for_the_window_to_be_closed() {
+        let browser = |name, family| Installed {
+            name,
+            family,
+            program: PathBuf::from("test"),
+        };
+        assert!(!browser("Chrome", Family::Chromium).asks_to_close_window());
+        assert!(!browser("Helium", Family::Chromium).asks_to_close_window());
+        assert!(browser("Firefox", Family::Firefox).asks_to_close_window());
+        assert!(browser("LibreWolf", Family::Firefox).asks_to_close_window());
     }
 
     fn first_of(family: Family) -> Installed {
@@ -922,6 +1104,89 @@ mod tests {
         assert_eq!(closed, Err("The browser window was closed before you signed in.".to_owned()));
     }
 
+    fn wait_for_exit(child: &mut Child) {
+        for _ in 0..100 {
+            if child.try_wait().ok().flatten().is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    #[ignore = "needs Firefox installed"]
+    fn reads_the_session_from_the_profile_left_by_the_login_window() {
+        let profile = std::env::temp_dir().join(format!("{}-firefox-reuse-test-{}", app_id(), std::process::id()));
+        let chosen = first_of(Family::Firefox);
+        prepare_profile(&profile, Family::Firefox).unwrap();
+
+        let port = free_port().unwrap();
+        let mut seed = spawn(&chosen, &profile, "about:blank", false, Some(port)).unwrap();
+        let mut socket = (0..100)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(200));
+                Socket::open(port, Family::Firefox)
+            })
+            .expect("Firefox never opened its BiDi port");
+        let tree = socket.call("browsingContext.getTree", json!({})).unwrap();
+        let context = tree["result"]["contexts"][0]["context"].as_str().unwrap().to_owned();
+        let navigated = socket
+            .call(
+                "browsingContext.navigate",
+                json!({ "context": context, "url": "https://www.youtube.com/robots.txt", "wait": "complete" }),
+            )
+            .unwrap();
+        let written = navigated["error"].is_null()
+            && socket
+                .call(
+                    "script.evaluate",
+                    json!({
+                        "expression": "document.cookie = 'SAPISID=abc; path=/; domain=.youtube.com; secure; samesite=lax; max-age=31536000'; document.cookie = 'LOGIN_INFO=xyz; path=/; domain=.youtube.com; secure; samesite=lax; max-age=31536000'",
+                        "target": { "context": context },
+                        "awaitPromise": false,
+                        "resultOwnership": "none"
+                    }),
+                )
+                .is_ok_and(|reply| reply["error"].is_null());
+        let seeded = socket.cookies().ok().and_then(|reply| youtube_cookie(&reply));
+        socket.close_browser();
+        wait_for_exit(&mut seed);
+
+        let port = free_port().unwrap();
+        let mut collector = spawn(&chosen, &profile, "about:blank", false, Some(port)).unwrap();
+        let found = collect_cookies(&mut collector, port, &AtomicBool::new(false));
+        let _ = collector.kill();
+        let _ = collector.wait();
+        let _ = std::fs::remove_dir_all(&profile);
+
+        assert!(written, "could not write the sample cookies");
+        assert!(seeded.is_some(), "the sample cookies never reached the browser store");
+        let found = found.unwrap();
+        assert!(found.contains("SAPISID=abc") && found.contains("LOGIN_INFO=xyz"), "{found}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cookie_collection_stops_when_cancelled_or_the_browser_closes() {
+        let mut child = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        assert_eq!(collect_cookies(&mut child, 1, &AtomicBool::new(true)), Err(String::new()));
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let mut finished = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        assert_eq!(
+            collect_cookies(&mut finished, free_port().unwrap(), &AtomicBool::new(false)),
+            Err("The browser window closed before the sign-in finished. Try again.".to_owned())
+        );
+    }
+
     #[test]
     fn masks_every_frame_with_its_own_key() {
         let frame = masked_frame(r#"{"id":1}"#, [1, 2, 3, 4]);
@@ -991,19 +1256,31 @@ exec /snap/bin/firefox \"$@\"";
     }
 
     #[test]
+    fn freezes_the_sign_in_profile_leaf_across_the_identity_flip() {
+        assert_eq!(signin_leaf("tubefast"), "tubefast-signin-tubefast");
+        assert_eq!(signin_leaf("nimbo"), "tubefast-signin-tubefast");
+        assert_eq!(signin_leaf("tubefast-dev"), "tubefast-signin-tubefast-dev");
+        assert_eq!(signin_leaf("nimbo-dev"), "tubefast-signin-tubefast-dev");
+        assert_eq!(signin_leaf("tubefast-work_1"), "tubefast-signin-tubefast-work_1");
+        assert_eq!(signin_leaf("nimbo-work_1"), "tubefast-signin-tubefast-work_1");
+        assert_eq!(signin_leaf("tubefast-a-b-c"), "tubefast-signin-tubefast-a-b-c");
+        assert_eq!(signin_leaf("nimbo-a-b-c"), "tubefast-signin-tubefast-a-b-c");
+    }
+
+    #[test]
     fn builds_the_launch_arguments_for_each_family() {
         let browser = |family| Installed {
             name: "Test",
             family,
             program: PathBuf::from("test"),
         };
-        let args = |family, visible| -> Vec<String> {
-            launch_command(&browser(family), Path::new("profile"), "https://x", visible, 9222)
+        let args = |family, visible, port| -> Vec<String> {
+            launch_command(&browser(family), Path::new("profile"), "https://x", visible, port)
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect()
         };
-        let firefox = args(Family::Firefox, false);
+        let firefox = args(Family::Firefox, false, Some(9222));
         assert_eq!(
             firefox,
             [
@@ -1016,9 +1293,70 @@ exec /snap/bin/firefox \"$@\"";
                 "https://x"
             ]
         );
-        assert!(args(Family::Firefox, true).contains(&"--width".to_owned()));
-        let chromium = args(Family::Chromium, true);
+        let login = args(Family::Firefox, true, None);
+        assert!(!login.iter().any(|arg| arg.starts_with("--remote-debugging-port")));
+        assert!(login.contains(&"--width".to_owned()) && login.contains(&"--wait-for-browser".to_owned()));
+        let chromium = args(Family::Chromium, true, Some(9222));
         assert!(chromium.contains(&"--user-data-dir=profile".to_owned()) && chromium.contains(&"--app=https://x".to_owned()));
-        assert!(args(Family::Chromium, false).contains(&"--headless=new".to_owned()));
+        assert!(args(Family::Chromium, false, Some(9222)).contains(&"--headless=new".to_owned()));
+    }
+
+    #[test]
+    fn the_login_phase_starts_from_an_empty_profile() {
+        let profile = std::env::temp_dir().join(format!("{}-login-profile-test-{}", app_id(), std::process::id()));
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("old-session"), b"stale").unwrap();
+        prepare_profile(&profile, Family::Firefox).unwrap();
+        assert!(profile.is_dir());
+        assert!(!profile.join("old-session").exists());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[test]
+    fn the_cookie_phase_reuses_the_signed_in_profile() {
+        let profile = std::env::temp_dir().join(format!("{}-cookie-profile-test-{}", app_id(), std::process::id()));
+        prepare_profile(&profile, Family::Firefox).unwrap();
+        let signed_in = profile.join("cookies.sqlite");
+        std::fs::write(&signed_in, b"session").unwrap();
+        let browser = Installed {
+            name: "Test",
+            family: Family::Firefox,
+            program: PathBuf::from("test"),
+        };
+        let command = launch_command(&browser, &profile, "about:blank", false, Some(9222));
+        assert!(command.get_args().any(|arg| arg == profile.as_os_str()));
+        assert!(signed_in.exists());
+        let _ = std::fs::remove_dir_all(&profile);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_login_window_wait_can_be_cancelled_or_timed_out() {
+        let sleeping = || {
+            Command::new("sh")
+                .args(["-c", "sleep 30"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let mut child = sleeping();
+        assert_eq!(
+            await_close(&mut child, &AtomicBool::new(true), Duration::from_secs(5)),
+            Err(String::new())
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let mut child = sleeping();
+        assert_eq!(
+            await_close(&mut child, &AtomicBool::new(false), Duration::ZERO),
+            Err("Signing in took too long. Try again.".to_owned())
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+
+        let mut finished = Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        assert_eq!(await_close(&mut finished, &AtomicBool::new(false), Duration::from_secs(5)), Ok(()));
     }
 }

@@ -286,9 +286,13 @@ fn hotkey_of(combo: Combo) -> Option<global_hotkey::hotkey::HotKey> {
 }
 
 #[cfg(not(windows))]
-fn wayland_session() -> bool {
-    let forced_x11 = std::env::var("WINIT_UNIX_BACKEND").is_ok_and(|backend| backend == "x11");
-    std::env::var_os("WAYLAND_DISPLAY").is_some() && !forced_x11
+pub fn wayland_session() -> bool {
+    crate::session::is_wayland()
+}
+
+#[cfg(windows)]
+pub fn wayland_session() -> bool {
+    false
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -334,7 +338,7 @@ pub fn unavailable() -> Option<&'static str> {
         None
     } else if wayland_session() {
         Some(
-            "This desktop does not offer global shortcuts on Wayland, so Tubefast cannot listen for hotkeys here. The media keys on your keyboard (play, pause, next, previous) still work.",
+            "This desktop does not offer global shortcuts on Wayland, so Nimbo cannot listen for hotkeys here. The media keys on your keyboard (play, pause, next, previous) still work.",
         )
     } else if std::env::var_os("DISPLAY").is_none() {
         Some("No X11 display was found")

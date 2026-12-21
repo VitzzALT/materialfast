@@ -1,6 +1,7 @@
 use crate::app::{Action, Repeat, Saved};
 use crate::player::Player;
 use crate::ytm::{Client, Item};
+use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,7 +12,6 @@ const RADIO_MARGIN: usize = 2;
 
 pub enum Signal {
     Changed,
-    Pressed(Box<Action>),
     Radio(String, Vec<Item>),
 }
 
@@ -68,6 +68,8 @@ pub struct Playback {
     radio_seed: String,
     started: Vec<Item>,
     problem: Option<String>,
+    unavailable: HashSet<String>,
+    backwards: bool,
     version: u64,
     yt: Arc<Client>,
     signals: Sender<Signal>,
@@ -81,7 +83,6 @@ pub fn run(playback: Playback, signals: Receiver<Signal>) -> Arc<Mutex<Playback>
             let mut playback = worker.lock().unwrap();
             match signal {
                 Signal::Changed => {}
-                Signal::Pressed(action) => playback.press(*action),
                 Signal::Radio(seed, items) => playback.add_radio(&seed, items),
             }
             playback.follow_player();
@@ -106,6 +107,8 @@ impl Playback {
             radio_seed: String::new(),
             started: Vec::new(),
             problem: None,
+            unavailable: HashSet::new(),
+            backwards: false,
             version: 0,
             yt,
             signals,
@@ -170,11 +173,33 @@ impl Playback {
     }
 
     fn follow_player(&mut self) {
-        if let Some(message) = self.player.take_error() {
-            self.player.set_paused(true);
-            self.problem = Some(with_retry_hint(&message));
+        let unavailable_error = self.player.take_error();
+        if let Some(error) = &unavailable_error {
+            if error.unavailable {
+                let backwards = self.backwards;
+                let next = self.current.and_then(|current| {
+                    let video_id = self.queue.get(current).map(|item| item.video_id.clone());
+                    if let Some(video_id) = video_id {
+                        self.started.retain(|item| item.video_id != video_id);
+                        self.unavailable.insert(video_id);
+                    }
+                    next_available(&self.queue, current, self.repeat, &self.unavailable, backwards)
+                });
+                if let Some(next) = next {
+                    self.play_index(next);
+                    self.backwards = backwards;
+                } else {
+                    self.player.set_paused(true);
+                    self.problem = Some(with_retry_hint(&error.message));
+                }
+            } else {
+                self.player.set_paused(true);
+                self.problem = Some(with_retry_hint(&error.message));
+            }
+        } else if !self.player.loading() && !self.player.failed() {
+            self.unavailable.clear();
         }
-        if self.player.take_ended() {
+        if self.player.take_ended() && unavailable_error.as_ref().is_none_or(|e| !e.unavailable) {
             if self.repeat == Repeat::One {
                 self.player.seek(0);
             } else {
@@ -184,8 +209,12 @@ impl Playback {
     }
 
     pub fn press(&mut self, action: Action) {
+        if matches!(action, Action::Toggle | Action::Next | Action::Previous | Action::Pause(false)) {
+            self.unavailable.clear();
+        }
         match action {
             Action::Toggle => self.toggle(),
+            Action::Stop => self.stop(),
             Action::Pause(paused) => {
                 if paused == self.playing() {
                     self.toggle();
@@ -199,7 +228,17 @@ impl Playback {
         }
     }
 
+    pub fn stop(&mut self) {
+        self.current = None;
+        self.resume_at = None;
+        self.radio_seed.clear();
+        self.problem.take();
+        self.player.stop();
+        self.changed();
+    }
+
     pub fn play(&mut self, items: Vec<Item>, index: usize) -> Option<Replaced> {
+        self.unavailable.clear();
         let chosen = items.get(index).map(|item| item.video_id.clone()).unwrap_or_default();
         let songs: Vec<Item> = items.into_iter().filter(Item::is_song).collect();
         let before = std::mem::replace(&mut self.queue, songs);
@@ -291,7 +330,10 @@ impl Playback {
 
     fn previous(&mut self) {
         match self.current {
-            Some(current) if current > 0 && self.player.position_ms() < RESTART_AFTER_MS => self.play_index(current - 1),
+            Some(current) if current > 0 && self.player.position_ms() < RESTART_AFTER_MS => {
+                self.play_index(current - 1);
+                self.backwards = true;
+            }
             Some(_) => self.player.seek(0),
             None => {}
         }
@@ -310,6 +352,7 @@ impl Playback {
                 self.player.seek(position);
             }
             (Some(_), None) => self.player.set_paused(!self.player.paused()),
+            (None, _) if !self.queue.is_empty() => self.play_index(0),
             (None, _) => {}
         }
     }
@@ -438,6 +481,27 @@ impl Playback {
     }
 }
 
+fn next_available(queue: &[Item], current: usize, repeat: Repeat, unavailable: &HashSet<String>, backwards: bool) -> Option<usize> {
+    let len = queue.len();
+    if len == 0 {
+        return None;
+    }
+    let steps = match (repeat, backwards) {
+        (Repeat::All, _) => len.saturating_sub(1),
+        (_, true) => current,
+        (_, false) => len.saturating_sub(current + 1),
+    };
+    (1..=steps)
+        .map(|step| {
+            if backwards {
+                (current + len - step) % len
+            } else {
+                (current + step) % len
+            }
+        })
+        .find(|index| !unavailable.contains(&queue[*index].video_id))
+}
+
 fn with_retry_hint(message: &str) -> String {
     let transient = ["Could not reach", "connection was lost", "timed out", "HTTP 5", "HTTP 429"];
     let message = message.trim_end_matches('.');
@@ -458,7 +522,7 @@ fn reorder(queue: &mut Vec<Item>, upcoming: usize, from: usize, gap: usize) -> b
     true
 }
 
-fn shuffle(items: &mut [Item]) {
+pub(crate) fn shuffle(items: &mut [Item]) {
     let mut state = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(1, |elapsed| elapsed.as_nanos() as u64)
@@ -696,5 +760,165 @@ mod tests {
         playback.remove(2);
         assert_eq!(order(playback.queue()), "acde");
         assert_eq!(playing(&playback), "d");
+    }
+
+    #[test]
+    fn stopping_clears_the_song_but_keeps_the_queue_and_user_data() {
+        let liked = vec![song("liked")];
+        let recent = vec![song("recent")];
+        let pinned = vec![song("pinned")];
+        let saved = Saved {
+            queue: songs("abc"),
+            unshuffled: songs("abc"),
+            current: Some(1),
+            shuffle: true,
+            repeat: Repeat::All,
+            liked: liked.clone(),
+            recent: recent.clone(),
+            pinned: pinned.clone(),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        assert_eq!(playback.current(), None);
+        assert_eq!(order(playback.queue()), "abc");
+        assert_eq!(order(playback.unshuffled()), "abc");
+        assert!(playback.shuffle());
+        assert!(playback.repeat() == Repeat::All);
+        assert_eq!(saved.liked, liked);
+        assert_eq!(saved.recent, recent);
+        assert_eq!(saved.pinned, pinned);
+        assert_eq!(playback.player.position_ms(), 0);
+        assert_eq!(playback.player.status().duration_ms(), 0);
+        assert!(playback.player.paused());
+        assert!(!playback.player.loading());
+        assert!(!playback.player.failed());
+        assert!(playback.player.take_error().is_none());
+    }
+
+    #[test]
+    fn play_starts_the_first_queued_song_after_a_stop() {
+        let saved = Saved {
+            queue: songs("abc"),
+            current: Some(2),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        assert_eq!(playback.current(), None);
+        playback.press(Action::Toggle);
+        assert_eq!(playback.current(), Some(0));
+        assert_eq!(playing(&playback), "a");
+        playback.press(Action::Pause(false));
+        assert_eq!(playback.current(), Some(0));
+    }
+
+    #[test]
+    fn stopping_twice_leaves_the_queue_ready_to_play() {
+        let saved = Saved {
+            queue: songs("abc"),
+            current: Some(1),
+            ..Saved::default()
+        };
+        let (mut playback, _inbox) = silent_playback(&saved);
+        playback.stop();
+        let version = playback.version();
+        playback.stop();
+        assert!(playback.version() > version);
+        assert_eq!(playback.current(), None);
+        assert_eq!(order(playback.queue()), "abc");
+        assert_eq!(playback.player.position_ms(), 0);
+        assert!(playback.player.paused());
+        assert!(playback.player.take_error().is_none());
+    }
+
+    #[test]
+    fn stopping_without_a_song_is_safe() {
+        let (mut playback, _inbox) = silent_playback(&Saved::default());
+        playback.stop();
+        playback.stop();
+        playback.press(Action::Toggle);
+        assert_eq!(playback.current(), None);
+        assert!(playback.queue().is_empty());
+        assert!(playback.player.paused());
+    }
+
+    #[test]
+    fn unavailable_tracks_advance_even_with_repeat_one() {
+        let queue = songs("abc");
+        let unavailable = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        for repeat in [Repeat::Off, Repeat::One, Repeat::All] {
+            assert_eq!(next_available(&queue, 0, repeat, &unavailable, false), Some(2));
+        }
+    }
+
+    #[test]
+    fn only_repeat_all_wraps_past_an_unavailable_last_track() {
+        let queue = songs("abc");
+        let unavailable = HashSet::from(["c".to_owned()]);
+        assert_eq!(next_available(&queue, 2, Repeat::All, &unavailable, false), Some(0));
+        assert_eq!(next_available(&queue, 2, Repeat::Off, &unavailable, false), None);
+        assert_eq!(next_available(&queue, 2, Repeat::One, &unavailable, false), None);
+    }
+
+    #[test]
+    fn unavailable_tracks_are_skipped_backwards_after_previous() {
+        let queue = songs("abc");
+        let unavailable = HashSet::from(["b".to_owned(), "c".to_owned()]);
+        assert_eq!(next_available(&queue, 2, Repeat::Off, &unavailable, true), Some(0));
+        assert_eq!(next_available(&queue, 0, Repeat::Off, &unavailable, true), None);
+        assert_eq!(next_available(&queue, 0, Repeat::All, &unavailable, true), None);
+        let unavailable = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        assert_eq!(next_available(&queue, 1, Repeat::All, &unavailable, true), Some(2));
+        assert_eq!(next_available(&queue, 1, Repeat::Off, &unavailable, true), None);
+    }
+
+    #[test]
+    fn an_unavailable_queue_stops_instead_of_repeating_forever() {
+        let queue = songs("aba");
+        let unavailable = HashSet::from(["a".to_owned(), "b".to_owned()]);
+        for repeat in [Repeat::Off, Repeat::One, Repeat::All] {
+            for current in 0..queue.len() {
+                assert_eq!(next_available(&queue, current, repeat, &unavailable, false), None);
+                assert_eq!(next_available(&queue, current, repeat, &unavailable, true), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_skipped_unavailable_song_never_reaches_the_recent_list() {
+        let (mut playback, _inbox) = silent_playback(&Saved::default());
+        playback.play(songs("abc"), 0);
+        playback.player.fail_unavailable("This video is unavailable");
+        playback.follow_player();
+        assert_eq!(playing(&playback), "b");
+        assert_eq!(order(&playback.take_started()), "b");
+    }
+
+    #[test]
+    fn consecutive_unavailable_tracks_skip_to_next_available() {
+        let (mut playback, _inbox) = silent_playback(&Saved::default());
+        playback.play(songs("abcd"), 0);
+        playback.player.fail_unavailable("This video is unavailable");
+        playback.follow_player();
+        assert_eq!(playing(&playback), "b");
+        playback.player.fail_unavailable("This video is unavailable");
+        playback.follow_player();
+        assert_eq!(playing(&playback), "c");
+        assert_eq!(order(&playback.take_started()), "c");
+    }
+
+    #[test]
+    fn all_unavailable_tracks_stop_without_looping() {
+        let (mut playback, _inbox) = silent_playback(&Saved::default());
+        playback.play(songs("ab"), 0);
+        playback.player.fail_unavailable("This video is unavailable");
+        playback.follow_player();
+        assert_eq!(playing(&playback), "b");
+        playback.player.fail_unavailable("This video is unavailable");
+        playback.follow_player();
+        assert!(playback.player.paused());
+        assert!(playback.take_problem().as_deref().is_some_and(|m| m.contains("unavailable")));
+        assert_eq!(playback.current(), Some(1));
     }
 }

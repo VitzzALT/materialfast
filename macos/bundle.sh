@@ -1,24 +1,24 @@
 #!/bin/sh
-# Wraps a built binary into Tubefast.app: macos/bundle.sh [binary] [output folder]
+# Wraps a built binary into Nimbo.app: macos/bundle.sh [binary] [output folder]
 set -eu
 cd "$(dirname "$0")/.."
-binary="${1:-target/release/tubefast}"
-app="${2:-target}/Tubefast.app"
+binary="${1:-target/release/nimbo}"
+app="${2:-target}/Nimbo.app"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "$binary" "$app/Contents/MacOS/tubefast"
+cp "$binary" "$app/Contents/MacOS/nimbo"
 cp macos/icon.icns "$app/Contents/Resources/icon.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Tubefast</string>
-    <key>CFBundleDisplayName</key><string>Tubefast</string>
+    <key>CFBundleName</key><string>Nimbo</string>
+    <key>CFBundleDisplayName</key><string>Nimbo</string>
     <key>CFBundleIdentifier</key><string>com.yigitbozyaka.tubefast</string>
-    <key>CFBundleExecutable</key><string>tubefast</string>
+    <key>CFBundleExecutable</key><string>nimbo</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>

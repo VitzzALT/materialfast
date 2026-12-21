@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Nimbo
+GenericName=Music Player
+Comment=Nimbo: YouTube Music, native and fast
+Exec=nimbo
+Icon=nimbo
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=youtube;music;player;nimbo;materialfast;tubefast;
+StartupWMClass=nimbo

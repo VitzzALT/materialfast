@@ -36,7 +36,7 @@ const LYRICS_VERSION: &str = "7.21.50";
 const LYRICS_CLIENT_ID: &str = "21";
 const LYRICS_UA: &str = "com.google.android.apps.youtube.music/7.21.50 (Linux; U; Android 14) gzip";
 const LRCLIB_API: &str = "https://lrclib.net/api/get";
-const LRCLIB_UA: &str = concat!("Tubefast ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
+const LRCLIB_UA: &str = concat!("Nimbo ", env!("CARGO_PKG_VERSION"), " (", env!("CARGO_PKG_REPOSITORY"), ")");
 const LRCLIB_WAIT: Duration = Duration::from_secs(6);
 const LRCLIB_SOURCE: &str = "Source: lrclib.net";
 const LYRICS_PAUSE: &str = "♪";
@@ -48,6 +48,7 @@ const HOME_ORDER: usize = 200;
 const PERSONAL_PAGES: usize = 3;
 const LIKED_SONGS: &str = "VLLM";
 const TRACK_PAGES: usize = 50;
+const LIBRARY_PAGES: usize = 50;
 const REJECTION_RECHECK_DELAY: Duration = Duration::from_secs(2);
 const REJECTION_CONFIRM_AFTER: Duration = Duration::from_secs(30);
 const REJECTION_STALE_AFTER: Duration = Duration::from_secs(600);
@@ -83,6 +84,10 @@ pub struct Item {
     pub is_artist: bool,
     #[serde(default)]
     pub artists: Vec<(String, String)>,
+    #[serde(default)]
+    pub liked_at: u64,
+    #[serde(default)]
+    pub played_at: u64,
 }
 
 impl Item {
@@ -112,7 +117,7 @@ pub enum Layout {
     Top,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Target {
     pub browse_id: String,
     pub params: String,
@@ -144,6 +149,15 @@ impl Page {
             .collect()
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibrarySource {
+    Playlists,
+    Albums,
+    Artists,
+}
+
+pub type LibraryParts = Vec<(LibrarySource, Option<Vec<Item>>)>;
 
 #[derive(Clone)]
 pub struct Stream {
@@ -180,6 +194,45 @@ pub struct Account {
     pub photo: String,
     #[serde(default)]
     pub page: String,
+}
+
+#[derive(Debug)]
+pub struct StreamError {
+    pub message: String,
+    pub unavailable: bool,
+}
+
+impl From<String> for StreamError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            unavailable: false,
+        }
+    }
+}
+
+fn stream_error(response: &Value) -> StreamError {
+    let status = &response["playabilityStatus"];
+    let reason = if playable(response) {
+        None
+    } else {
+        status["reason"].as_str().or(status["status"].as_str())
+    };
+    let message = reason.unwrap_or("No compatible audio stream for this track").to_owned();
+    let reason = message.trim_end_matches('.').to_ascii_lowercase();
+    let unavailable = matches!(status["status"].as_str(), Some("ERROR" | "UNPLAYABLE"))
+        && (matches!(
+            reason.as_str(),
+            "video unavailable"
+                | "this video is unavailable"
+                | "this video is private"
+                | "this is a private video"
+                | "this video has been removed"
+                | "this video is not available"
+                | "this video is not available in your country"
+                | "the uploader has not made this video available in your country"
+        ) || reason.starts_with("this video has been removed "));
+    StreamError { message, unavailable }
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -389,18 +442,69 @@ impl Client {
         Ok(single_song_cover(&watch_page))
     }
 
-    pub fn library(&self) -> Result<Vec<Item>, String> {
-        let page = self.browse("FEmusic_liked_playlists", &|_| {})?;
-        let saved: Vec<Item> = page
-            .sections
-            .into_iter()
-            .flat_map(|section| section.items)
-            .filter(|item| !item.is_song())
-            .collect();
-        if saved.is_empty() {
+    pub fn library(&self) -> Result<LibraryParts, String> {
+        let sources = [
+            (LibrarySource::Playlists, "FEmusic_liked_playlists"),
+            (LibrarySource::Albums, "FEmusic_liked_albums"),
+            (LibrarySource::Artists, "FEmusic_library_corpus_artists"),
+        ];
+        let results: Vec<(LibrarySource, Result<Vec<Item>, String>)> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = sources
+                .into_iter()
+                .map(|(source, browse_id)| (source, scope.spawn(move || self.library_source(source, browse_id))))
+                .collect();
+            jobs.into_iter()
+                .map(|(source, job)| {
+                    let result = job
+                        .join()
+                        .unwrap_or_else(|_| Err("The library request stopped unexpectedly".to_owned()));
+                    (source, result)
+                })
+                .collect()
+        });
+        if results.iter().all(|(_, result)| result.is_err()) {
+            let first = results.into_iter().find_map(|(_, result)| result.err());
+            return Err(first.unwrap_or_default());
+        }
+        let parts: LibraryParts = results.into_iter().map(|(source, result)| (source, result.ok())).collect();
+        if parts.iter().all(|(_, items)| items.as_ref().is_some_and(Vec::is_empty)) {
             self.account()?;
         }
-        Ok(saved)
+        Ok(parts)
+    }
+
+    fn library_source(&self, source: LibrarySource, browse_id: &str) -> Result<Vec<Item>, String> {
+        let response = self.music("browse", json!({ "browseId": browse_id }), &[])?;
+        let mut token = continuation(&response);
+        let mut items = Self::normalize_library_items(parse_page(&response), source);
+        for _ in 1..LIBRARY_PAGES {
+            let Some(next) = token.take() else { break };
+            let response = self.more(&next)?;
+            items.extend(Self::normalize_library_items(parse_page(&response), source));
+            token = continuation(&response);
+        }
+        Ok(items)
+    }
+
+    fn normalize_library_items(page: Page, source: LibrarySource) -> Vec<Item> {
+        page.sections
+            .into_iter()
+            .flat_map(|section| section.items)
+            .filter(|item| !item.is_song() && !item.browse_id.is_empty() && item.browse_id != LIKED_SONGS)
+            .map(|mut item| {
+                if let Some(channel) = item.browse_id.strip_prefix("MPLA") {
+                    item.browse_id = channel.to_owned();
+                    item.is_artist = true;
+                }
+                if source == LibrarySource::Artists {
+                    item.is_artist = true;
+                }
+                if source == LibrarySource::Albums && item.subtitle.is_empty() {
+                    item.subtitle = "Album".to_owned();
+                }
+                item
+            })
+            .collect()
     }
 
     fn feed(&self, order: usize, pages: usize, emit: &(dyn Fn(usize, Vec<Section>) + Sync)) -> Result<(), String> {
@@ -566,6 +670,7 @@ impl Client {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     fn lrclib_lyrics(&self, song: &Item, seconds: u64) -> Option<Lyrics> {
         let seconds = match seconds {
             0 => self.stream(&song.video_id).ok()?.duration_ms / 1000,
@@ -620,27 +725,51 @@ impl Client {
     }
 
     pub fn stream(&self, video_id: &str) -> Result<Stream, String> {
-        let mut response = self.player(video_id)?;
-        if audio(&response).is_none() {
-            self.visitor.lock().unwrap().clear();
-            response = self.player(video_id)?;
-        }
-        if audio(&response).is_none() && self.refresh_clients() {
-            response = self.player(video_id)?;
-        }
-        audio(&response).ok_or_else(|| {
-            let status = &response["playabilityStatus"];
-            let reason = if playable(&response) {
-                None
-            } else {
-                status["reason"].as_str().or(status["status"].as_str())
-            };
-            reason.unwrap_or("No compatible audio stream for this track").to_owned()
-        })
+        self.stream_if_current(video_id, || true)
+            .map_err(|error| error.message)?
+            .ok_or_else(|| "Stream resolution was cancelled".to_owned())
     }
 
-    fn player(&self, video_id: &str) -> Result<Value, String> {
+    pub fn stream_if_current(&self, video_id: &str, current: impl Fn() -> bool) -> Result<Option<Stream>, StreamError> {
+        if !current() {
+            return Ok(None);
+        }
+        let Some(mut response) = self.player(video_id, &current)? else {
+            return Ok(None);
+        };
+        if audio(&response).is_none() {
+            if !current() {
+                return Ok(None);
+            }
+            self.visitor.lock().unwrap().clear();
+            let Some(retried) = self.player(video_id, &current)? else {
+                return Ok(None);
+            };
+            response = retried;
+        }
+        if audio(&response).is_none() && current() && self.refresh_clients() {
+            if !current() {
+                return Ok(None);
+            }
+            let Some(refreshed) = self.player(video_id, &current)? else {
+                return Ok(None);
+            };
+            response = refreshed;
+        }
+        if !current() {
+            return Ok(None);
+        }
+        audio(&response).map(Some).ok_or_else(|| stream_error(&response))
+    }
+
+    fn player(&self, video_id: &str, current: &impl Fn() -> bool) -> Result<Option<Value>, String> {
+        if !current() {
+            return Ok(None);
+        }
         let visitor = self.ensure_visitor()?;
+        if !current() {
+            return Ok(None);
+        }
         let (mut client, id, user_agent) = {
             let player = &self.clients.lock().unwrap().player;
             (player.client.clone(), player.id.clone(), player.user_agent.clone())
@@ -662,10 +791,12 @@ impl Client {
             .set("X-YouTube-Client-Version", &version)
             .set("X-Goog-Visitor-Id", &visitor);
         match request.send_json(body) {
-            Ok(response) => read(response),
-            Err(ureq::Error::Status(code, _)) => {
-                Ok(json!({ "playabilityStatus": { "reason": format!("YouTube answered with HTTP {code}") } }))
-            }
+            Ok(response) if current() => read(response).map(Some),
+            Ok(_) => Ok(None),
+            Err(_) if !current() => Ok(None),
+            Err(ureq::Error::Status(code, _)) => Ok(Some(
+                json!({ "playabilityStatus": { "reason": format!("YouTube answered with HTTP {code}") } }),
+            )),
             Err(error) => Err(describe(error)),
         }
     }
@@ -963,12 +1094,36 @@ fn playable(response: &Value) -> bool {
     response["playabilityStatus"]["status"] == "OK"
 }
 
+fn audio_content(format: &Value) -> Option<String> {
+    let query = format["url"].as_str()?.split_once('?')?.1;
+    let tags = query.split('&').find_map(|pair| pair.strip_prefix("xtags="))?;
+    let decoded = tags.replace("%3D", "=").replace("%3A", ":");
+    decoded.split(':').find_map(|tag| tag.strip_prefix("acont=")).map(str::to_owned)
+}
+
 fn audio(response: &Value) -> Option<Stream> {
     let formats = response["streamingData"]["adaptiveFormats"]
         .as_array()
         .filter(|_| playable(response))?;
+    let preferred = formats
+        .iter()
+        .filter(|format| matches!(format["itag"].as_u64(), Some(OPUS_ITAG | AAC_ITAG)) && format["url"].is_string())
+        .max_by_key(|format| {
+            let track = &format["audioTrack"];
+            let content = audio_content(format);
+            let named_original = track["displayName"]
+                .as_str()
+                .is_some_and(|name| name.to_lowercase().ends_with(" original"));
+            (
+                content.as_deref() == Some("original") || named_original,
+                !content.is_some_and(|kind| kind.starts_with("dubbed")),
+                track["audioIsDefault"] == true,
+            )
+        })?;
     let find = |itag| {
-        let format = formats.iter().find(|f| f["itag"].as_u64() == Some(itag))?;
+        let format = formats
+            .iter()
+            .find(|format| format["itag"].as_u64() == Some(itag) && format["audioTrack"]["id"] == preferred["audioTrack"]["id"])?;
         let number = |key: &str| format[key].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
         Some(Stream {
             url: format["url"].as_str()?.to_owned(),
@@ -1509,6 +1664,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::result_large_err)]
     fn only_a_401_counts_as_a_rejected_session() {
         let status = |code| Err(ureq::Error::Status(code, ureq::Response::new(code, "status", "").unwrap()));
         assert!(is_unauthorized(&status(401)));
@@ -1813,5 +1969,89 @@ mod tests {
         );
         assert_eq!(song("(Official Video)", "Someone"), pair("(Official Video)", "Someone"));
         assert_eq!(song("Çağrı (Lyric Video)", "Şehinşah"), pair("Çağrı", "Şehinşah"));
+    }
+
+    #[test]
+    fn original_audio_wins_over_first_listed_and_default_dubs() {
+        let response = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": OPUS_ITAG, "url": "dub-opus", "audioTrack": {
+                    "id": "bn.10", "displayName": "Bangla", "audioIsDefault": true,
+                } },
+                { "itag": AAC_ITAG, "url": "dub-aac", "audioTrack": {
+                    "id": "bn.10", "displayName": "Bangla", "audioIsDefault": true,
+                } },
+                { "itag": OPUS_ITAG, "url": "original-opus", "audioTrack": {
+                    "id": "en-US.4", "displayName": "English (US) original",
+                } },
+                { "itag": AAC_ITAG, "url": "original-aac", "audioTrack": {
+                    "id": "en-US.4", "displayName": "English (US) original",
+                } },
+            ] },
+        });
+        let selected = audio(&response).unwrap();
+        assert_eq!(selected.url, "original-opus");
+        assert_eq!(selected.fallback.unwrap().url, "original-aac");
+
+        let mut aac_only = response;
+        aac_only["streamingData"]["adaptiveFormats"].as_array_mut().unwrap().remove(2);
+        let selected = audio(&aac_only).unwrap();
+        assert_eq!(selected.url, "original-aac");
+        assert!(!selected.opus);
+        assert!(selected.fallback.is_none());
+    }
+
+    #[test]
+    fn original_audio_is_found_by_its_content_tag_in_a_multi_track_response() {
+        let format = |itag: u64, url: &str, id: &str, name: &str, default: bool| {
+            json!({ "itag": itag, "url": url, "mimeType": "audio/mp4", "audioTrack": {
+                "audioIsDefault": default, "displayName": name, "id": id,
+            } })
+        };
+        let response = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [
+                format(OPUS_ITAG, "https://host/a?xtags=acont%3Ddubbed%3Alang%3Dar", "ar.3", "Arabic", false),
+                format(AAC_ITAG, "https://host/b?xtags=acont%3Ddubbed%3Alang%3Dar", "ar.3", "Arabic", false),
+                format(OPUS_ITAG, "https://host/c?xtags=acont%3Ddubbed%3Alang%3Dtr", "tr.3", "Turkish", true),
+                format(AAC_ITAG, "https://host/d?xtags=acont%3Ddubbed%3Alang%3Dtr", "tr.3", "Turkish", true),
+                format(OPUS_ITAG, "https://host/e?xtags=acont%3Doriginal%3Alang%3Den", "en.4", "Ingilizce", false),
+                format(AAC_ITAG, "https://host/f?xtags=acont%3Doriginal%3Alang%3Den", "en.4", "Ingilizce", false),
+                { "itag": OPUS_ITAG, "url": "https://host/g?xtags=drc%3D1", "mimeType": "audio/webm" },
+            ] },
+        });
+        let selected = audio(&response).unwrap();
+        assert_eq!(selected.url, "https://host/e?xtags=acont%3Doriginal%3Alang%3Den");
+        assert_eq!(selected.fallback.unwrap().url, "https://host/f?xtags=acont%3Doriginal%3Alang%3Den");
+    }
+
+    #[test]
+    fn audio_fallback_never_switches_language() {
+        let response = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": AAC_ITAG, "url": "dub-aac", "audioTrack": { "id": "bn.10" } },
+                { "itag": OPUS_ITAG, "url": "original-opus", "audioTrack": {
+                    "id": "en-US.4", "displayName": "English (US) original", "audioIsDefault": true,
+                } },
+            ] },
+        });
+        let selected = audio(&response).unwrap();
+        assert_eq!(selected.url, "original-opus");
+        assert!(selected.fallback.is_none());
+    }
+
+    #[test]
+    fn audio_prefers_the_default_track_when_original_is_not_labeled() {
+        let response = json!({
+            "playabilityStatus": { "status": "OK" },
+            "streamingData": { "adaptiveFormats": [
+                { "itag": OPUS_ITAG, "url": "alternate", "audioTrack": { "id": "fr.1", "audioIsDefault": false } },
+                { "itag": OPUS_ITAG, "url": "default", "audioTrack": { "id": "en.1", "audioIsDefault": true } },
+            ] },
+        });
+        let selected = audio(&response).unwrap();
+        assert_eq!(selected.url, "default");
     }
 }
