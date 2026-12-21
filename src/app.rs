@@ -221,6 +221,14 @@ pub fn effective_zoom_factor(user_pref: Option<f32>) -> f32 {
     ui_scale_relative(user_pref)
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SidebarHint {
+    #[default]
+    Pending,
+    Later,
+    Done,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
@@ -261,6 +269,7 @@ pub struct Saved {
     pub overlay_next_up: bool,
     pub notes_seen: String,
     pub sidebar_hint_seen: bool,
+    pub sidebar_hint: SidebarHint,
     pub browser: String,
     pub beta_updates: bool,
     pub beta_stay: bool,
@@ -393,6 +402,7 @@ impl Default for Saved {
             overlay_next_up: true,
             notes_seen: String::new(),
             sidebar_hint_seen: false,
+            sidebar_hint: SidebarHint::Pending,
             browser: String::new(),
             beta_updates: false,
             beta_stay: false,
@@ -512,6 +522,8 @@ pub enum Action {
     OpenRelease,
     OpenNotes,
     CloseNotes,
+    CompleteSidebarHint,
+    DeferSidebarHint,
     #[cfg_attr(not(any(windows, unix)), allow(dead_code))]
     Pause(bool),
     Move(usize, usize),
@@ -674,6 +686,7 @@ pub struct App {
     pub notes: Vec<String>,
     pub history_notes: Vec<String>,
     pub notes_open: bool,
+    pub sidebar_hint_open: bool,
     restart: Option<PathBuf>,
     #[cfg(all(unix, not(target_os = "macos")))]
     parking: bool,
@@ -694,6 +707,9 @@ impl App {
         saved.sidebar.width = usable_sidebar_width(saved.sidebar.width);
         saved.queue_width = usable_queue_width(saved.queue_width);
         saved.ui_scale = saved.ui_scale.and_then(crate::scale::sanitized);
+        if saved.sidebar_hint_seen {
+            saved.sidebar_hint = SidebarHint::Done;
+        }
         crate::motion::set_fast(saved.fast_mode);
         let yt = Arc::new(Client::new(saved.visitor.clone()));
         yt.set_session(auth::load());
@@ -811,6 +827,7 @@ impl App {
             notes: release_notes(RELEASE_NOTES),
             history_notes: release_notes(HISTORY_NOTES),
             notes_open: fresh_version,
+            sidebar_hint_open: false,
             restart: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             parking: false,
@@ -829,6 +846,10 @@ impl App {
         app.load_library();
         auth::secure_session_storage();
         auth::remove_leftover_sign_in_profiles();
+        #[cfg(windows)]
+        if app.yt.signed_in() && app.saved.account.is_some() && app.saved.sidebar_hint == SidebarHint::Later {
+            app.sidebar_hint_open = true;
+        }
         app.restore_account();
         app.background(|yt| {
             yt.refresh_clients();
@@ -1370,22 +1391,23 @@ impl App {
                     self.sign_in = None;
                     self.refresh();
                     #[cfg(windows)]
-                    if stored.is_ok() && !self.saved.sidebar_hint_seen {
-                        self.saved.sidebar_hint_seen = true;
-                        self.offer(
-                            "All set! To keep songs handy in the sidebar, open Library, find a song, and click the pin icon to pin it. Repeat for others, and unpin anytime.",
-                            None,
-                            UPDATE_NOTICE_TIME,
-                        );
+                    if stored.is_ok() && self.saved.sidebar_hint != SidebarHint::Done {
+                        self.sidebar_hint_open = true;
                     }
                 }
                 Event::AccountRestored(asked_with, restored) => {
                     self.restoring_account = false;
                     let same_session = self.yt.session().is_some_and(|now| auth::same_login(&now, &asked_with));
+                    #[allow(unused_variables)]
+                    let restored_ok = restored.is_ok();
                     match restored {
                         Ok(account) if same_session && self.saved.account.is_none() => self.saved.account = Some(account),
                         Err(message) if same_session => eprintln!("Could not confirm the saved YouTube sign-in: {message}"),
                         _ => {}
+                    }
+                    #[cfg(windows)]
+                    if restored_ok && same_session && self.saved.sidebar_hint == SidebarHint::Later {
+                        self.sidebar_hint_open = true;
                     }
                 }
                 Event::SignedIn(Ok(_)) => self.yt.set_session(None),
@@ -1847,6 +1869,19 @@ impl App {
             }
             Action::OpenNotes => self.notes_open = true,
             Action::CloseNotes => self.notes_open = false,
+            Action::CompleteSidebarHint => {
+                self.saved.sidebar_hint = SidebarHint::Done;
+                self.saved.sidebar_hint_seen = true;
+                self.sidebar_hint_open = false;
+                self.expanded = false;
+                self.go(Route::Library);
+            }
+            Action::DeferSidebarHint => {
+                if self.saved.sidebar_hint != SidebarHint::Done {
+                    self.saved.sidebar_hint = SidebarHint::Later;
+                }
+                self.sidebar_hint_open = false;
+            }
             Action::Move(from, gap) => playback.reorder(from, gap),
             Action::Expand(open) => self.expanded = open && self.saved.current.is_some(),
             Action::RomanizeLyrics(romanized) => self.saved.lyrics_romanized = romanized,
@@ -2594,6 +2629,11 @@ mod tests {
     fn saves_without_the_sidebar_hint_flag_still_load() {
         let saved: Saved = serde_json::from_str("{}").unwrap();
         assert!(!saved.sidebar_hint_seen);
+        assert_eq!(saved.sidebar_hint, SidebarHint::Pending);
+        let later: Saved = serde_json::from_str(r#"{"sidebar_hint":"Later"}"#).unwrap();
+        assert_eq!(later.sidebar_hint, SidebarHint::Later);
+        let legacy: Saved = serde_json::from_str(r#"{"sidebar_hint_seen":true}"#).unwrap();
+        assert!(legacy.sidebar_hint_seen);
     }
 
     #[test]

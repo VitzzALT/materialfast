@@ -1433,6 +1433,7 @@ pub fn draw(app: &mut App, ctx: &egui::Context) -> Vec<Action> {
     sign_in_dialog(app, ctx, &mut out);
     notice(app, ctx, &mut out);
     release_notes(app, ctx, &mut out);
+    sidebar_hint_dialog(app, ctx, &mut out);
     folder_dialog(app, ctx, &mut out);
     tag_dialog(app, ctx, &mut out);
     out
@@ -7528,6 +7529,115 @@ fn close_window_warning(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
         out.push(Action::ConfirmBrowserSignIn);
     } else if modal.inner.0 || modal.should_close() {
         out.push(Action::CancelBrowserSignIn);
+    }
+}
+
+fn sidebar_hint_dialog(app: &App, ctx: &egui::Context, out: &mut Vec<Action>) {
+    if !app.sidebar_hint_open || app.notes_open {
+        return;
+    }
+    let frame = Frame::new()
+        .fill(theme::panel())
+        .stroke(Stroke::new(1.0_f32, theme::translucent(theme::glass_stroke(), 0.45)))
+        .corner_radius(expressive::RADIUS_XL)
+        .inner_margin(Margin::same(32));
+    let modal = egui::Modal::new(Id::new("sidebar-hint-dialog"))
+        .frame(frame)
+        .backdrop_color(shade(0.55))
+        .show(ctx, |ui| {
+            let width = 460.0_f32.min(ui.available_width().max(320.0));
+            ui.set_width(width);
+            let (hero, _) = ui.allocate_exact_size(vec2(width, 76.0), Sense::hover());
+            ui.painter().circle_filled(hero.center(), 38.0, theme::primary_container());
+            ui.painter().circle_stroke(
+                hero.center(),
+                38.0,
+                Stroke::new(1.5_f32, theme::translucent(theme::glass_stroke(), 0.6)),
+            );
+            ui.painter().text(
+                hero.center(),
+                Align2::CENTER_CENTER,
+                icon::PUSH_PIN,
+                glyph(30.0),
+                theme::on_primary_container(),
+            );
+            ui.add_space(18.0);
+            let (head, _) = ui.allocate_exact_size(vec2(width, 40.0), Sense::hover());
+            ui.painter().text(
+                head.center(),
+                Align2::CENTER_CENTER,
+                "Make your sidebar yours",
+                display(30.0),
+                theme::text(),
+            );
+            ui.add_space(10.0);
+            let (sub, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+            label_wrap(
+                ui,
+                sub.center(),
+                Align2::CENTER_CENTER,
+                "Your music is ready! Pin your favorite songs to keep them close whenever you use Nimbo.",
+                sans(13.5),
+                theme::muted(),
+                width - 96.0,
+            );
+            ui.add_space(20.0);
+            for (step, text) in [
+                ("1", "Open Library"),
+                ("2", "Find your favorite song"),
+                ("3", "Click the pin icon to pin it to the sidebar"),
+            ] {
+                let (row, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+                let badge = pos2(row.left() + 44.0, row.center().y);
+                ui.painter().circle_filled(badge, 13.0, theme::primary_container());
+                ui.painter()
+                    .text(badge, Align2::CENTER_CENTER, step, bold(13.0), theme::on_primary_container());
+                let placed = label(
+                    ui,
+                    pos2(row.left() + 68.0, row.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    sans(14.0),
+                    theme::text(),
+                    width - 96.0,
+                );
+                if step == "3" {
+                    ui.painter().text(
+                        pos2(placed.right() + 12.0, placed.center().y),
+                        Align2::LEFT_CENTER,
+                        icon::PUSH_PIN,
+                        glyph(15.0),
+                        theme::primary(),
+                    );
+                }
+                ui.add_space(4.0);
+            }
+            ui.add_space(18.0);
+            let later_w = fit(ui, "Remind me later", bold(14.0), theme::text(), 240.0, 1).size().x + 62.0;
+            let show_w = fit(ui, "Show me how", bold(14.0), theme::text(), 240.0, 1).size().x + 62.0;
+            let (actions, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+            let later = pill(
+                ui,
+                pos2(actions.right() - later_w - show_w - 10.0, actions.top()),
+                Id::new("sidebar-hint-later"),
+                icon::CLOCK_COUNTER_CLOCKWISE,
+                "Remind me later",
+                false,
+            );
+            let show = pill(
+                ui,
+                pos2(later.rect.right() + 10.0, actions.top()),
+                Id::new("sidebar-hint-show"),
+                icon::PUSH_PIN,
+                "Show me how",
+                true,
+            );
+            (later.clicked(), show.clicked())
+        });
+    if modal.inner.1 {
+        out.push(Action::CompleteSidebarHint);
+    } else if modal.inner.0 || modal.should_close() {
+        out.push(Action::DeferSidebarHint);
     }
 }
 
