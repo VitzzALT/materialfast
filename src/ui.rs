@@ -2938,18 +2938,13 @@ fn message(ui: &mut Ui, symbol: &str, title: &str, hint: &str) -> Rect {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 132.0), Sense::hover());
     let center = rect.center_top();
     let halo = center + vec2(0.0, 34.0);
-    ui.painter().add(Glyph::Flower.shape(
-        Rect::from_center_size(halo, Vec2::splat(92.0)),
-        translucent(theme::tertiary_container(), 0.55),
-        Stroke::NONE,
-    ));
     ui.painter().add(Glyph::Circle.shape(
         Rect::from_center_size(halo, Vec2::splat(68.0)),
         theme::secondary_container(),
         Stroke::NONE,
     ));
     ui.painter()
-        .text(halo, Align2::CENTER_CENTER, symbol, glyph(30.0), theme::on_secondary_container());
+        .text(halo, Align2::CENTER_CENTER, symbol, solid(34.0), theme::on_secondary_container());
     label(
         ui,
         center + vec2(0.0, 92.0),
@@ -3802,14 +3797,12 @@ fn featured_layout(width: f32) -> FeaturedLayout {
     }
 }
 
-fn home_featured(app: &App, ui: &mut Ui, cx: &mut Cx, stage: Color32, waves: Waves) {
+fn home_featured(app: &App, ui: &mut Ui, cx: &mut Cx, stage: Color32, _waves: Waves) {
     let width = ui.available_width();
     let layout = featured_layout(width);
     let (slot, _) = ui.allocate_exact_size(vec2(width, layout.height), Sense::hover());
     let fill = theme::raised().lerp_to_gamma(stage, 0.24);
     ui.painter().rect_filled(slot, expressive::RADIUS_XL, fill);
-    let seam = Rect::from_min_max(slot.min, pos2(slot.right(), slot.top() + WAVE_HEIGHT));
-    wave_seam(ui, seam, translucent(fill, 0.2), waves.card, waves.phase, waves.level);
     let areas = layout.areas(slot);
     let art = areas.cover;
     let left = areas.text.left();
@@ -7672,7 +7665,7 @@ fn queue_panel(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wa
     let seam = Rect::from_min_max(pos2(area.left(), area.top()), pos2(area.right(), area.top() + WAVE_HEIGHT));
     wave_seam(ui, seam, translucent(glow, 0.18), waves.queue, waves.phase, waves.level);
     ui.painter()
-        .vline(area.left() + 0.5, area.y_range(), Stroke::new(1.0_f32, veil(0.06)));
+        .vline(area.left() + 0.5, seam.bottom()..=area.bottom(), Stroke::new(1.0_f32, veil(0.06)));
 
     // Resize handle on left edge
     let edge = Rect::from_min_max(pos2(area.left() - 2.0, area.top()), pos2(area.left() + 4.0, area.bottom()));
@@ -8734,7 +8727,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         out.push(Action::Toggle);
     }
     let around = |offset: f32, size: f32| Rect::from_center_size(center + vec2(offset, 0.0), Vec2::splat(size));
-    let tone = if active { theme::text() } else { theme::faint() };
+    let tone = if active { theme::text() } else { theme::muted() };
     if icon_button(
         ui,
         around(-56.0, 36.0),
@@ -8767,7 +8760,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         around(-104.0, 34.0),
         Id::new("bar-shuffle"),
         icon::SHUFFLE,
-        glyph(17.0),
+        glyph(18.0),
         shuffle,
         "Shuffle",
     )
@@ -8780,7 +8773,7 @@ fn player_bar(app: &App, ui: &mut Ui, out: &mut Vec<Action>, stage: Color32, wav
         Repeat::All => (icon::REPEAT, theme::accent(), "Repeat one"),
         Repeat::One => (icon::REPEAT_ONCE, theme::accent(), "Stop repeating"),
     };
-    if icon_button(ui, around(104.0, 34.0), Id::new("bar-repeat"), symbol, glyph(17.0), repeat, hint).clicked() {
+    if icon_button(ui, around(104.0, 34.0), Id::new("bar-repeat"), symbol, glyph(18.0), repeat, hint).clicked() {
         out.push(Action::CycleRepeat);
     }
 
